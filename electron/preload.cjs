@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld('budgetApp', {
   downloadAndInstallUpdate: (options) => ipcRenderer.invoke('app:download-and-install-update', options),
   sendNotification: (payload) => ipcRenderer.invoke('app:send-notification', payload),
   getNotificationCapability: () => ipcRenderer.invoke('app:notification-capability'),
+  getLaunchAtLogin: () => ipcRenderer.invoke('app:get-launch-at-login'),
+  setLaunchAtLogin: (enabled) => ipcRenderer.invoke('app:set-launch-at-login', Boolean(enabled)),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   scanReceipt: () => ipcRenderer.invoke('app:scan-receipt'),
   linkPrimaryFile: () => ipcRenderer.invoke('app:link-primary-file'),

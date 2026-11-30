@@ -18,6 +18,8 @@
  * renderer never synthesizes a second chime on top of it.
  */
 
+import { formatNumber } from './italianNumber';
+
 export type NotificationChannel = 'native' | 'applescript' | 'none';
 
 export interface AppNotification {
@@ -469,7 +471,7 @@ export const checkAndTriggerFinancialAlerts = async (options: {
         alertCount++;
         await sendAppNotification({
           title: `Scadenza ricorrente: ${rec.merchant}`,
-          body: `Oggi è prevista l'uscita ricorrente di € ${rec.amount.toFixed(2)} sul conto "${rec.account}".`,
+          body: `Oggi è prevista l'uscita ricorrente di € ${formatNumber(rec.amount, 2)} sul conto "${rec.account}".`,
           category: 'recurring',
           tag: `rec-${rec.id}`,
         });
@@ -490,7 +492,7 @@ export const checkAndTriggerFinancialAlerts = async (options: {
           alertCount++;
           await sendAppNotification({
             title: `Budget superato: ${cat.name}`,
-            body: `Hai superato il budget mensile per "${cat.name}": spesi € ${cat.spent.toFixed(2)} su € ${cat.budget.toFixed(2)} (${Math.round(percentage)}%).`,
+            body: `Hai superato il budget mensile per "${cat.name}": spesi € ${formatNumber(cat.spent, 2)} su € ${formatNumber(cat.budget, 2)} (${Math.round(percentage)}%).`,
             category: 'budget',
             tag: `budget-100-${cat.name}`,
           });
@@ -502,7 +504,7 @@ export const checkAndTriggerFinancialAlerts = async (options: {
           alertCount++;
           await sendAppNotification({
             title: `Attenzione al budget: ${cat.name}`,
-            body: `Sei all'${Math.round(percentage)}% del budget mensile per "${cat.name}" (€ ${cat.spent.toFixed(2)} / € ${cat.budget.toFixed(2)}).`,
+            body: `Sei all'${Math.round(percentage)}% del budget mensile per "${cat.name}" (€ ${formatNumber(cat.spent, 2)} / € ${formatNumber(cat.budget, 2)}).`,
             category: 'budget',
             tag: `budget-80-${cat.name}`,
           });
@@ -699,10 +701,10 @@ export const checkAndTriggerReimbursementAlerts = async (options: {
     alertCount++;
 
     const label = item.merchant || item.category;
-    const amountText = `€ ${item.remainingAmount.toFixed(2)}`;
+    const amountText = `€ ${formatNumber(item.remainingAmount, 2)}`;
     const partialNote =
       item.status === 'partial'
-        ? ` (già rimborsati € ${item.totalReimbursed.toFixed(2)})`
+        ? ` (già rimborsati € ${formatNumber(item.totalReimbursed, 2)})`
         : '';
 
     if (variant === 'overdue') {
@@ -760,8 +762,8 @@ export const sendReimbursementReceivedNotification = async (params: {
   return sendAppNotification({
     title: settled ? `Rimborso completato: ${label}` : `Rimborso ricevuto: ${label}`,
     body: settled
-      ? `Accredito di € ${params.amount.toFixed(2)}: la spesa "${label}" è stata interamente rimborsata.`
-      : `Incassati € ${params.amount.toFixed(2)} per "${label}": restano ancora da recuperare € ${params.remainingAmount.toFixed(2)}.`,
+      ? `Accredito di € ${formatNumber(params.amount, 2)}: la spesa "${label}" è stata interamente rimborsata.`
+      : `Incassati € ${formatNumber(params.amount, 2)} per "${label}": restano ancora da recuperare € ${formatNumber(params.remainingAmount, 2)}.`,
     category: 'reimbursement',
     tag: `reimb-received-${label}`,
   });

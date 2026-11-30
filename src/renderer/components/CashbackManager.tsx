@@ -1,4 +1,7 @@
 import React, { useState, useMemo } from 'react';
+import { AmountInput } from './AmountInput';
+import { parseAmountInput, formatAmountInput } from '../utils/amountInput';
+import { formatNumber } from '../utils/italianNumber';
 
 export type CashbackDestination = 'cash' | 'asset';
 
@@ -147,8 +150,8 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
       setIsCustomAccount(true);
       setCustomAccountName(rule.account);
     }
-    setPercentage(String(rule.percentage));
-    setMonthlyCap(rule.monthlyCap ? String(rule.monthlyCap) : '');
+    setPercentage(formatAmountInput(rule.percentage));
+    setMonthlyCap(rule.monthlyCap ? formatAmountInput(rule.monthlyCap) : '');
     setDestination(rule.destination);
     setAssetChoice('existing');
     setSelectedAssetId(rule.assetId || assets[0]?.id || '');
@@ -276,13 +279,13 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
       alert('Seleziona o inserisci un conto per la regola cashback.');
       return;
     }
-    const pctVal = parseFloat(percentage);
+    const pctVal = parseAmountInput(percentage);
     if (isNaN(pctVal) || pctVal <= 0) {
       alert('Inserisci una percentuale valida maggiore di zero.');
       return;
     }
-    const capVal = monthlyCap.trim() ? parseFloat(monthlyCap) : undefined;
-    const dayVal = parseInt(investmentDayOfMonth, 10) || 2;
+    const capVal = monthlyCap.trim() ? parseAmountInput(monthlyCap) : undefined;
+    const dayVal = parseAmountInput(investmentDayOfMonth) || 2;
 
     let newAssetPayload: NewAssetPayload | undefined = undefined;
     let targetAssetId = selectedAssetId;
@@ -296,7 +299,7 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
         name: newAssetName.trim(),
         kind: newAssetKind,
         institution: finalAccount,
-        unitValue: parseFloat(newAssetUnitValue) || 100,
+        unitValue: parseAmountInput(newAssetUnitValue) || 100,
         ticker: newAssetTicker.trim() || undefined,
       };
     }
@@ -490,11 +493,10 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
 
               <label className="form-field">
                 <span>Percentuale Cashback (%)</span>
-                <input
-                  type="number"
+                <AmountInput
                   step="0.01"
-                  min="0.01"
-                  max="100"
+                  min={0.01}
+                  max={100}
                   value={percentage}
                   onChange={(e) => setPercentage(e.target.value)}
                   placeholder="1.0"
@@ -504,10 +506,9 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
 
               <label className="form-field">
                 <span>Massimale Mensile (€ opzionale)</span>
-                <input
-                  type="number"
+                <AmountInput
                   step="any"
-                  min="0"
+                  min={0}
                   value={monthlyCap}
                   onChange={(e) => setMonthlyCap(e.target.value)}
                   placeholder="Es. 15 (lascia vuoto per nessun limite)"
@@ -650,8 +651,7 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
                       </label>
                       <label className="form-field">
                         <span>Prezzo Quota Stimato (€)</span>
-                        <input
-                          type="number"
+                        <AmountInput
                           step="any"
                           value={newAssetUnitValue}
                           onChange={(e) => setNewAssetUnitValue(e.target.value)}
@@ -837,7 +837,7 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
                             rule,
                             accruedAmount: accrued > 0 ? accrued : (rule.monthlyCap || 15),
                             qualifyingSpent,
-                            customAmount: (accrued > 0 ? accrued : (rule.monthlyCap || 15)).toFixed(2),
+                            customAmount: formatNumber((accrued > 0 ? accrued : (rule.monthlyCap || 15)), 2),
                           });
                         }}
                         style={{
@@ -973,10 +973,9 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
               </p>
               <label className="form-field" style={{ margin: 0 }}>
                 <span>Importo Cashback da Accreditare / Investire (€)</span>
-                <input
-                  type="number"
+                <AmountInput
                   step="0.01"
-                  min="0.01"
+                  min={0.01}
                   value={executingRule.customAmount}
                   onChange={(e) => setExecutingRule({ ...executingRule, customAmount: e.target.value })}
                   style={{ fontSize: '1.1rem', fontWeight: 700, fontFamily: 'var(--font-mono)' }}
@@ -1009,7 +1008,7 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
                 type="button"
                 className="pill pill-primary"
                 onClick={() => {
-                  const amt = parseFloat(executingRule.customAmount);
+                  const amt = parseAmountInput(executingRule.customAmount);
                   if (isNaN(amt) || amt <= 0) {
                     alert('Inserisci un importo valido.');
                     return;

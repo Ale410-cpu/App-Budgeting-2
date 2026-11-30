@@ -16,7 +16,7 @@ export type TransactionKind = 'expense' | 'income';
 export interface ParsedTransaction {
   id: string;
   createdAt: number;
-  date: string; // Formato DD/MM/YYYY
+  date: string; // Formato ISO YYYY-MM-DD
   merchant: string;
   category: string;
   subcategory: string;
@@ -43,7 +43,7 @@ export interface SmartParseResult {
 
 /**
  * Normalizza e riconosce date in svariati formati (italiano, inglese, ISO, Excel seriale)
- * Restituisce una data nel formato standard DD/MM/YYYY
+ * Restituisce una data nel formato ISO YYYY-MM-DD, usato internamente dall'app.
  */
 export function smartParseDate(input: any): string | null {
   if (input === undefined || input === null || input === '') return null;
@@ -53,7 +53,7 @@ export function smartParseDate(input: any): string | null {
     const day = String(input.getDate()).padStart(2, '0');
     const month = String(input.getMonth() + 1).padStart(2, '0');
     const year = input.getFullYear();
-    return `${day}/${month}/${year}`;
+    return `${year}-${month}-${day}`;
   }
 
   // 2. Gestione numero seriale Excel (es. 45230 -> 2023)
@@ -65,7 +65,7 @@ export function smartParseDate(input: any): string | null {
         const day = String(date.getUTCDate()).padStart(2, '0');
         const month = String(date.getUTCMonth() + 1).padStart(2, '0');
         const year = date.getUTCFullYear();
-        return `${day}/${month}/${year}`;
+        return `${year}-${month}-${day}`;
       }
     }
     return null;
@@ -109,7 +109,7 @@ export function smartParseDate(input: any): string | null {
     const year = isoMatch[1];
     const month = isoMatch[2].padStart(2, '0');
     const day = isoMatch[3].padStart(2, '0');
-    return `${day}/${month}/${year}`;
+    return `${year}-${month}-${day}`;
   }
 
   // Formato standard europeo: DD/MM/YYYY o DD-MM-YYYY o DD.MM.YYYY o "15 01 2026"
@@ -125,7 +125,7 @@ export function smartParseDate(input: any): string | null {
     const dNum = parseInt(day, 10);
     const mNum = parseInt(month, 10);
     if (dNum >= 1 && dNum <= 31 && mNum >= 1 && mNum <= 12) {
-      return `${day}/${month}/${year}`;
+      return `${year}-${month}-${day}`;
     }
   }
 

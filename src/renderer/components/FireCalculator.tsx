@@ -1,5 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import { simulateFire } from '../utils/financeSim';
+import { AmountInput } from './AmountInput';
+import { parseAmountInput } from '../utils/amountInput';
+import { formatNumber } from '../utils/italianNumber';
 
 interface FireCalculatorProps {
   currentNetWorth: number;
@@ -43,7 +46,7 @@ export const FireCalculator: React.FC<FireCalculatorProps> = ({ currentNetWorth,
   const getX = (idx: number) => paddingX + (idx / (simulation.yearlyData.length - 1)) * (svgWidth - 2 * paddingX);
   const getY = (val: number) => svgHeight - paddingY - (val / maxVal) * (svgHeight - 2 * paddingY);
 
-  const multiplier = simulation.finalContributed > 0 ? (simulation.finalTotal / simulation.finalContributed).toFixed(1) : '1.0';
+  const multiplier = simulation.finalContributed > 0 ? formatNumber((simulation.finalTotal / simulation.finalContributed), 1) : '1.0';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -135,10 +138,9 @@ export const FireCalculator: React.FC<FireCalculatorProps> = ({ currentNetWorth,
                 </button>
               )}
             </div>
-            <input
-              type="number"
+            <AmountInput
               value={initialCapital}
-              onChange={(e) => setInitialCapital(Math.max(0, parseFloat(e.target.value) || 0))}
+              onChange={(e) => setInitialCapital(Math.max(0, parseAmountInput(e.target.value)))}
               style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--input-bg)', color: 'var(--text)', fontWeight: 600 }}
             />
             <span style={{ fontSize: '0.68rem', color: 'var(--muted)' }}>Capitale liquido/investito da cui parti oggi.</span>
@@ -146,10 +148,9 @@ export const FireCalculator: React.FC<FireCalculatorProps> = ({ currentNetWorth,
 
           <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
             <span style={{ fontSize: '0.75rem', color: 'var(--muted)', fontWeight: 600 }}>Risparmio / PAC Mensile (€)</span>
-            <input
-              type="number"
+            <AmountInput
               value={monthlyContribution}
-              onChange={(e) => setMonthlyContribution(Math.max(0, parseFloat(e.target.value) || 0))}
+              onChange={(e) => setMonthlyContribution(Math.max(0, parseAmountInput(e.target.value)))}
               style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--input-bg)', color: 'var(--text)', fontWeight: 600 }}
             />
             <span style={{ fontSize: '0.68rem', color: 'var(--muted)' }}>Quota aggiunta ogni mese dai tuoi guadagni.</span>
@@ -191,10 +192,9 @@ export const FireCalculator: React.FC<FireCalculatorProps> = ({ currentNetWorth,
 
           <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
             <span style={{ fontSize: '0.75rem', color: 'var(--muted)', fontWeight: 600 }}>Spesa Mensile Target Desiderata (€)</span>
-            <input
-              type="number"
+            <AmountInput
               value={targetMonthlyExpense}
-              onChange={(e) => setTargetMonthlyExpense(Math.max(100, parseFloat(e.target.value) || 100))}
+              onChange={(e) => setTargetMonthlyExpense(Math.max(100, parseAmountInput(e.target.value) || 100))}
               style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--input-bg)', color: 'var(--text)', fontWeight: 600 }}
             />
             <span style={{ fontSize: '0.68rem', color: 'var(--muted)' }}>Uscite mensili per vivere liberi dal lavoro.</span>
@@ -225,13 +225,12 @@ export const FireCalculator: React.FC<FireCalculatorProps> = ({ currentNetWorth,
                 disabled={!adjustForInflation}
                 style={{ accentColor: 'var(--warning)' }}
               />
-              <input
-                type="number"
-                min="0"
-                max="30"
+              <AmountInput
+                min={0}
+                max={30}
                 step="0.5"
                 value={inflationRate}
-                onChange={(e) => setInflationRate(Math.max(0, parseFloat(e.target.value) || 0))}
+                onChange={(e) => setInflationRate(Math.max(0, parseAmountInput(e.target.value)))}
                 disabled={!adjustForInflation}
                 style={{ padding: '6px 10px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--input-bg)', color: 'var(--text)', fontWeight: 600, maxWidth: '110px' }}
               />
@@ -360,10 +359,10 @@ export const FireCalculator: React.FC<FireCalculatorProps> = ({ currentNetWorth,
         }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', fontSize: '0.76rem', color: 'var(--muted)', marginBottom: '8px' }}>
             <span>
-              💰 <strong>Capitale Versato da te:</strong> <span style={{ color: 'var(--info)', fontWeight: 700 }}>{formatEuro(simulation.finalContributed)}</span> ({((simulation.finalContributed / simulation.finalTotal) * 100).toFixed(0)}%)
+              💰 <strong>Capitale Versato da te:</strong> <span style={{ color: 'var(--info)', fontWeight: 700 }}>{formatEuro(simulation.finalContributed)}</span> ({formatNumber(((simulation.finalContributed / simulation.finalTotal) * 100), 0)}%)
             </span>
             <span>
-              📈 <strong>Interessi Composti Generati:</strong> <span style={{ color: 'var(--success)', fontWeight: 700 }}>+{formatEuro(simulation.finalInterest)}</span> ({((simulation.finalInterest / simulation.finalTotal) * 100).toFixed(0)}%)
+              📈 <strong>Interessi Composti Generati:</strong> <span style={{ color: 'var(--success)', fontWeight: 700 }}>+{formatEuro(simulation.finalInterest)}</span> ({formatNumber(((simulation.finalInterest / simulation.finalTotal) * 100), 0)}%)
             </span>
           </div>
           

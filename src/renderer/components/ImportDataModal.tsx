@@ -4,6 +4,8 @@ import {
   type SmartParseResult,
   type ParsedTransaction,
 } from '../utils/smartFileParser';
+import { formatNumber } from '../utils/italianNumber';
+import { isoToItalianDate } from '../utils/italianDate';
 
 interface ImportDataModalProps {
   isOpen: boolean;
@@ -621,7 +623,7 @@ export const ImportDataModal: React.FC<ImportDataModalProps> = ({
                           }}
                         >
                           <td style={{ padding: '8px 12px', whiteSpace: 'nowrap', color: 'var(--text)' }}>
-                            {tx.date}
+                            {isoToItalianDate(tx.date)}
                           </td>
                           <td
                             style={{
@@ -658,7 +660,7 @@ export const ImportDataModal: React.FC<ImportDataModalProps> = ({
                               color: isIncome ? 'var(--chart-positive)' : 'var(--chart-negative)',
                             }}
                           >
-                            {isIncome ? '+' : '-'}€{Math.abs(tx.amount).toFixed(2)}
+                            {isIncome ? '+' : '-'}€{formatNumber(Math.abs(tx.amount), 2)}
                           </td>
                         </tr>
                       );

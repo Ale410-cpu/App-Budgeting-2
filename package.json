@@ -30,6 +30,7 @@
     "package:dir": "npm run build && electron-builder --dir",
     "package:mac:unsigned": "npm run build && electron-builder --mac --dir -c.mac.identity=null",
     "ios:sync": "node scripts/build-ipa.cjs --sync-only",
+    "ios:xcode": "node scripts/build-ipa.cjs --sync-only && open ios/BudgetApp.xcodeproj",
     "package:ios": "node scripts/build-ipa.cjs",
     "package:ios:signed": "node scripts/build-ipa.cjs --team",
     "package:ios:source": "node scripts/build-ipa.cjs --source-only",

@@ -267,9 +267,31 @@ annuale + distribuzione via TestFlight.
 ### Sviluppo da Xcode
 
 ```bash
-npm run ios:sync     # copia il bundle web dentro il progetto
-open ios/BudgetApp.xcodeproj
+npm run ios:xcode    # copia il bundle web dentro il progetto e apre Xcode
 ```
+
+L'interfaccia mobile (tab bar in basso, menu "Altro", pulsante "+") usa lo stesso codice della versione Mac: ogni modifica al Mac arriva anche su iPhone rifacendo i passaggi qui sotto.
+
+#### Prima installazione su iPhone
+1. Collega l'iPhone via cavo e sbloccalo.
+2. In Xcode scegli l'iPhone come destinazione (in alto, accanto a "BudgetApp").
+3. Target **BudgetApp** → **Signing & Capabilities** → **Team**: il tuo Apple ID (se manca: Xcode → Settings → Accounts).
+4. Premi **▶︎ Run**.
+5. Sull'iPhone, solo la prima volta:
+   - Impostazioni → Privacy e sicurezza → **Modalità sviluppatore** → attiva e riavvia.
+   - Impostazioni → Generali → **VPN e gestione dispositivi** → tuo Apple ID → **Autorizza**.
+
+#### Aggiornare l'app dopo una modifica
+```bash
+npm run ios:xcode
+```
+Poi in Xcode **▶︎ Run**. L'app viene sostituita, i dati restano.
+
+#### Scadenza dopo 7 giorni (Apple ID gratuito)
+L'app smette di aprirsi ma i dati restano. Collega l'iPhone, apri Xcode e premi **▶︎ Run** (non serve `ios:xcode` se non hai cambiato nulla).
+
+#### Senza cavo
+Xcode → **Window → Devices and Simulators** → seleziona l'iPhone → spunta **Connect via network**. Da allora puoi fare Run in Wi‑Fi, con iPhone e Mac sulla stessa rete.
 
 ### Dati su iCloud Drive ☁️ (Mac e iOS sullo stesso file)
 

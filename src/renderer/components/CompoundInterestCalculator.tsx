@@ -1,5 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { projectCompoundInterest } from '../utils/financeSim';
+import { AmountInput } from './AmountInput';
+import { parseAmountInput } from '../utils/amountInput';
+import { formatNumber } from '../utils/italianNumber';
 
 interface CompoundInterestCalculatorProps {
   formatEuro: (val: number) => string;
@@ -86,10 +89,9 @@ export const CompoundInterestCalculator: React.FC<CompoundInterestCalculatorProp
               </button>
             )}
           </div>
-          <input
-            type="number"
+          <AmountInput
             value={initialCapital}
-            onChange={(e) => setInitialCapital(Math.max(0, parseFloat(e.target.value) || 0))}
+            onChange={(e) => setInitialCapital(Math.max(0, parseAmountInput(e.target.value)))}
             style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--input-bg)', color: 'var(--text)', fontWeight: 600 }}
           />
           <span style={{ fontSize: '0.68rem', color: 'var(--muted)' }}>Quanto possiedi oggi.</span>
@@ -97,10 +99,9 @@ export const CompoundInterestCalculator: React.FC<CompoundInterestCalculatorProp
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
           <span style={{ fontSize: '0.75rem', color: 'var(--muted)', fontWeight: 600 }}>Versamento Mensile (€)</span>
-          <input
-            type="number"
+          <AmountInput
             value={monthlyContribution}
-            onChange={(e) => setMonthlyContribution(Math.max(0, parseFloat(e.target.value) || 0))}
+            onChange={(e) => setMonthlyContribution(Math.max(0, parseAmountInput(e.target.value)))}
             style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--input-bg)', color: 'var(--text)', fontWeight: 600 }}
           />
           <span style={{ fontSize: '0.68rem', color: 'var(--muted)' }}>Contributo ricorrente a fine mese.</span>
@@ -148,11 +149,10 @@ export const CompoundInterestCalculator: React.FC<CompoundInterestCalculatorProp
           {adjustForInflation && (
             <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.78rem', color: 'var(--text)' }}>
               <span style={{ fontSize: '0.75rem', color: 'var(--muted)', fontWeight: 600 }}>Inflazione annua (%)</span>
-              <input
-                type="number"
+              <AmountInput
                 step="0.5"
                 value={inflationRate}
-                onChange={(e) => setInflationRate(Math.max(0, parseFloat(e.target.value) || 0))}
+                onChange={(e) => setInflationRate(Math.max(0, parseAmountInput(e.target.value)))}
                 style={{ padding: '6px 10px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--input-bg)', color: 'var(--text)', fontWeight: 600, maxWidth: '110px' }}
               />
             </label>
@@ -183,7 +183,7 @@ export const CompoundInterestCalculator: React.FC<CompoundInterestCalculatorProp
           <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--chart-3)', marginTop: '4px' }}>
             +{formatEuro(simulation.finalInterest)}
           </div>
-          <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>{interestShare.toFixed(0)}% del totale</span>
+          <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>{formatNumber(interestShare, 0)}% del totale</span>
         </div>
 
         <div style={{ padding: '16px', borderRadius: '14px', background: 'var(--panel-card-bg)', border: '1px solid var(--border)', borderLeft: '4px solid var(--info)' }}>
@@ -201,9 +201,9 @@ export const CompoundInterestCalculator: React.FC<CompoundInterestCalculatorProp
             Effetto Moltiplicatore
           </span>
           <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--warning)', marginTop: '4px' }}>
-            {simulation.multiplier.toFixed(2)}×
+            {formatNumber(simulation.multiplier, 2)}×
           </div>
-          <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>ogni € versato ne genera {simulation.multiplier.toFixed(2)}</span>
+          <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>ogni € versato ne genera {formatNumber(simulation.multiplier, 2)}</span>
         </div>
       </div>
 

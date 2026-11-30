@@ -1,6 +1,7 @@
 import React from 'react';
 import type { UpdateCheckResult, UpdateProgress } from '../global';
 import { APP_VERSION } from '../../version';
+import { formatNumber } from '../utils/italianNumber';
 
 interface UpdateModalProps {
   isOpen: boolean;
@@ -17,8 +18,8 @@ interface UpdateModalProps {
 
 function formatBytes(bytes?: number): string {
   if (!bytes || isNaN(bytes)) return 'N/D';
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes < 1024 * 1024) return `${formatNumber((bytes / 1024), 1)} KB`;
+  return `${formatNumber((bytes / (1024 * 1024)), 1)} MB`;
 }
 
 export const UpdateModal: React.FC<UpdateModalProps> = ({

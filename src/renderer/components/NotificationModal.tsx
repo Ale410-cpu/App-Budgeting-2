@@ -17,6 +17,7 @@ import {
   Clock,
   Sparkles,
   HandCoins,
+  Power,
 } from 'lucide-react';
 import {
   getNotificationSupportStatus,
@@ -73,6 +74,7 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
   const [isTestingReminder, setIsTestingReminder] = useState<boolean>(false);
   const [isTestingReimbursement, setIsTestingReimbursement] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<'settings' | 'history' | 'guide'>('settings');
+  const [launchAtLogin, setLaunchAtLogin] = useState<{ supported: boolean; enabled: boolean } | null>(null);
 
   // Determine if light theme is active either from prop or document element class
   const isLight =
@@ -86,6 +88,9 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
       setHistory(loadNotificationHistory());
       setFeedbackMessage('');
       getNativeNotificationCapability().then(setCapability);
+      window.budgetApp?.getLaunchAtLogin?.()
+        .then((state) => setLaunchAtLogin(state))
+        .catch(() => setLaunchAtLogin(null));
     }
   }, [isOpen]);
 
@@ -114,6 +119,23 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
     setSettings(next);
     saveNotificationSettings(next);
     setFeedbackMessage('Impostazioni notifiche salvate.');
+  };
+
+  const handleToggleLaunchAtLogin = async () => {
+    if (!launchAtLogin?.supported || !window.budgetApp?.setLaunchAtLogin) return;
+    try {
+      const next = await window.budgetApp.setLaunchAtLogin(!launchAtLogin.enabled);
+      setLaunchAtLogin(next);
+      setFeedbackMessage(
+        next.error
+          ? `Impossibile modificare l'avvio automatico: ${next.error}`
+          : next.enabled
+          ? 'L\'app si avvierà in background all\'accesso: riceverai le notifiche anche dopo un riavvio del Mac.'
+          : 'Avvio automatico disattivato: dopo un riavvio le notifiche arrivano solo dopo aver aperto l\'app.'
+      );
+    } catch (err: any) {
+      setFeedbackMessage(err?.message || 'Impossibile modificare l\'avvio automatico.');
+    }
   };
 
   const handleChangeInterval = (hours: number) => {
@@ -770,6 +792,41 @@ export const NotificationModal: React.FC<NotificationModalProps> = ({
                 </div>
 
                 <div style={{ height: '1px', background: 'var(--border)' }} />
+
+                {/* Background / launch at login toggle (desktop app only) */}
+                {launchAtLogin?.supported && (
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <Power size={16} color="var(--accent)" />
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: '0.86rem', color: 'var(--text)' }}>Avvia all'accesso in background</div>
+                          <div style={{ fontSize: '0.74rem', color: 'var(--muted)' }}>
+                            Chiudendo la finestra l'app resta attiva e invia le notifiche. Con questa opzione parte nascosta anche dopo un riavvio. Per fermarla del tutto usa ⌘Q.
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleToggleLaunchAtLogin}
+                        style={{
+                          background: launchAtLogin.enabled ? 'var(--accent)' : 'var(--input-bg)',
+                          color: launchAtLogin.enabled ? 'var(--on-solid)' : 'var(--muted)',
+                          border: `1px solid ${launchAtLogin.enabled ? 'var(--accent)' : 'var(--border-strong)'}`,
+                          borderRadius: '20px',
+                          padding: '4px 12px',
+                          fontSize: '0.76rem',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {launchAtLogin.enabled ? 'Sì' : 'No'}
+                      </button>
+                    </div>
+
+                    <div style={{ height: '1px', background: 'var(--border)' }} />
+                  </>
+                )}
 
                 {/* Sound chime toggle */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>

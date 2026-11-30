@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import * as XLSX from 'xlsx';
-import { Eye, EyeOff, Bell, BellRing, Smartphone, Laptop, X, Download, Upload, Save, ScanLine } from 'lucide-react';
+import { Eye, EyeOff, Bell, BellRing, Smartphone, Laptop, X, Download, Upload, Save, ScanLine, LayoutDashboard, ArrowLeftRight, PieChart, BarChart3, MoreHorizontal, Plus, Wallet, Repeat, Calculator, Settings } from 'lucide-react';
+import { useIsMobile } from './utils/useMediaQuery';
 import { SankeyChart } from './components/SankeyChart';
 import { NetWorthHistoryChart } from './components/NetWorthHistoryChart';
 import { AssetAllocationPanel, isAssetBondEtf, isAssetEquityEtf } from './components/AssetAllocationPanel';
@@ -13,6 +14,9 @@ import { ImportDataModal } from './components/ImportDataModal';
 import { ReceiptScanModal, type ReceiptDraft } from './components/ReceiptScanModal';
 import { AutocompleteInput } from './components/AutocompleteInput';
 import { NotificationModal } from './components/NotificationModal';
+import { AmountInput } from './components/AmountInput';
+import { DateInput } from './components/DateInput';
+import { parseAmountInput, parseAmountInputStrict, formatAmountInput } from './utils/amountInput';
 import { APP_VERSION } from '../version';
 import {
   checkAndTriggerFinancialAlerts,
@@ -27,6 +31,7 @@ import { simulateMortgageTimeline, type AmortizationType } from './utils/finance
 import { saveGeneratedFile } from './utils/fileSave';
 import type { ParsedTransaction } from './utils/smartFileParser';
 import type { DataFileInfo, UpdateCheckResult, UpdateProgress } from './global';
+import { formatNumber } from './utils/italianNumber';
 
 const LINKED_FILE_INFO_STORAGE_KEY = 'budget_linked_datafile_info_v1';
 const FULL_DATA_SNAPSHOT_STORAGE_KEY = 'budget_full_user_data_snapshot_v1';
@@ -499,6 +504,20 @@ const sections: SectionConfig[] = [
   },
 ];
 
+const MOBILE_PRIMARY_SECTIONS: SectionId[] = ['dashboard', 'transazioni', 'budget', 'report'];
+
+const SECTION_ICONS: Record<SectionId, typeof LayoutDashboard> = {
+  dashboard: LayoutDashboard,
+  transazioni: ArrowLeftRight,
+  budget: PieChart,
+  attivita: Wallet,
+  ricorrenti: Repeat,
+  report: BarChart3,
+  patrimonio: BarChart3,
+  simulazioni: Calculator,
+  impostazioni: Settings,
+};
+
 const initialBudgetCategories: BudgetCategory[] = [];
 
 const initialAssets: Asset[] = [];
@@ -512,7 +531,9 @@ function createTransactionId() {
 }
 
 function getTodayIso() {
-  return new Date().toISOString().slice(0, 10);
+  // Data locale (non UTC): evita il classico off-by-one di notte.
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 }
 
 function getDueDatesForRecurring(tx: RecurringTransaction, todayStr: string): string[] {
@@ -703,7 +724,7 @@ function createEmptyMortgageDraft() {
     principal: '',
     startDate: getTodayIso(),
     years: '25',
-    annualRatePercent: '3.50',
+    annualRatePercent: '3,50',
     type: 'french' as AmortizationType,
     installmentDay: '1',
     account: '',
@@ -794,9 +815,10 @@ const compactFormatter = new Intl.NumberFormat('it-IT', {
   maximumFractionDigits: 1,
 });
 
+// Formato gg/mm/aaaa (stile italiano) per tutte le date mostrate.
 const displayDateFormat = new Intl.DateTimeFormat('it-IT', {
   day: '2-digit',
-  month: 'short',
+  month: '2-digit',
   year: 'numeric',
 });
 
@@ -1003,7 +1025,7 @@ function defaultDraft(): TransactionDraft {
   return {
     date: getTodayIso(),
     merchant: '',
-    category: 'Ristoranti',
+    category: '',
     subcategory: '',
     account: 'Conto principale',
     amount: '',
@@ -1667,7 +1689,7 @@ function TransactionEditor({
         <div className="form-grid">
           <label className="form-field">
             <span>Data</span>
-            <input type="date" value={draft.date} onChange={(event) => onChange('date', event.target.value)} required />
+            <DateInput value={draft.date} onChange={(event) => onChange('date', event.target.value)} required />
           </label>
           <label className="form-field">
             <span>Esercente</span>
@@ -1772,7 +1794,7 @@ function TransactionEditor({
           </label>
           <label className="form-field">
             <span>Importo</span>
-            <input type="number" inputMode="decimal" step="0.01" value={draft.amount} onChange={(event) => onChange('amount', event.target.value)} placeholder="0,00" required />
+            <AmountInput inputMode="decimal" step="0.01" value={draft.amount} onChange={(event) => onChange('amount', event.target.value)} placeholder="0,00" required />
           </label>
           <label className="form-field">
             <span>Tipo</span>
@@ -1868,8 +1890,7 @@ function TransactionEditor({
                 {draft.needsReimbursement && (
                   <div style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px solid var(--warning-border)', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                     <span style={{ fontSize: '0.74rem', color: 'var(--muted)', fontWeight: 600 }}>Scadenza concordata (opzionale):</span>
-                    <input
-                      type="date"
+                    <DateInput
                       value={draft.reimbursementDueDate || ''}
                       onChange={(e) => onChange('reimbursementDueDate', e.target.value)}
                       style={{
@@ -1916,8 +1937,8 @@ function TransactionEditor({
                         .filter((t) => t.kind === 'income' && t.reimbursesTransactionId === firstTarget.id && (!editingTransaction || t.id !== editingTransaction.id))
                         .reduce((s, t) => s + Math.abs(t.amount), 0);
                       const rem = Math.max(0, Math.abs(firstTarget.amount) - alreadyReimbursed);
-                      if (!draft.amount || Number(draft.amount) === 0) {
-                        onChange('amount', rem > 0 ? rem.toFixed(2) : Math.abs(firstTarget.amount).toFixed(2));
+                      if (!draft.amount || parseAmountInput(draft.amount) === 0) {
+                        onChange('amount', rem > 0 ? formatNumber(rem, 2) : formatNumber(Math.abs(firstTarget.amount), 2));
                       }
                       if (!draft.merchant || draft.merchant === 'Rimborso' || draft.merchant.startsWith('Rimborso da ')) {
                         onChange('merchant', `Rimborso da ${firstTarget.merchant}`);
@@ -1975,8 +1996,8 @@ function TransactionEditor({
                             .filter((t) => t.kind === 'income' && t.reimbursesTransactionId === targetTx.id && (!editingTransaction || t.id !== editingTransaction.id))
                             .reduce((s, t) => s + Math.abs(t.amount), 0);
                           const rem = Math.max(0, Math.abs(targetTx.amount) - alreadyReimbursed);
-                          if (!draft.amount || Number(draft.amount) === 0 || draft.amount === '0,00') {
-                            onChange('amount', rem > 0 ? rem.toFixed(2) : Math.abs(targetTx.amount).toFixed(2));
+                          if (!draft.amount || parseAmountInput(draft.amount) === 0 || draft.amount === '0,00') {
+                            onChange('amount', rem > 0 ? formatNumber(rem, 2) : formatNumber(Math.abs(targetTx.amount), 2));
                           }
                           if (!draft.merchant || draft.merchant === 'Rimborso' || draft.merchant.startsWith('Rimborso da ')) {
                             onChange('merchant', `Rimborso da ${targetTx.merchant}`);
@@ -2165,24 +2186,23 @@ function BudgetCategoryEditor({
           {limitType === 'percentage' ? (
             <label className="form-field">
               <span>Quota percentuale (%)</span>
-              <input
-                type="number"
+              <AmountInput
                 inputMode="decimal"
                 step="0.1"
-                min="0.1"
-                max="100"
+                min={0.1}
+                max={100}
                 value={draft.limitPercent}
                 onChange={(event) => onChange('limitPercent', event.target.value)}
                 placeholder="%"
               />
               <span style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: '4px', display: 'block' }}>
-                Equivale a <strong>{formatEuro((totalMonthIncome * (Number(draft.limitPercent) || 0)) / 100)}</strong> (su {formatEuro(totalMonthIncome)} entrate)
+                Equivale a <strong>{formatEuro((totalMonthIncome * (parseAmountInput(draft.limitPercent) || 0)) / 100)}</strong> (su {formatEuro(totalMonthIncome)} entrate)
               </span>
             </label>
           ) : (
             <label className="form-field">
               <span>Budget (€)</span>
-              <input type="number" inputMode="decimal" step="0.01" value={draft.limit} onChange={(event) => onChange('limit', event.target.value)} placeholder="0,00" />
+              <AmountInput inputMode="decimal" step="0.01" value={draft.limit} onChange={(event) => onChange('limit', event.target.value)} placeholder="0,00" />
             </label>
           )}
           <label className="form-field">
@@ -2265,25 +2285,23 @@ function BudgetCategoryEditor({
                     {subLimitType === 'percentage' ? (
                       <label className="form-field">
                         <span>Quota (%)</span>
-                        <input
-                          type="number"
+                        <AmountInput
                           inputMode="decimal"
                           step="0.1"
-                          min="0.1"
-                          max="100"
+                          min={0.1}
+                          max={100}
                           value={subcategory.limitPercent}
                           onChange={(event) => onSubcategoryChange(subcategory.id, 'limitPercent', event.target.value)}
                           placeholder="%"
                         />
                         <span style={{ fontSize: '0.68rem', color: 'var(--muted)', marginTop: '2px', display: 'block' }}>
-                          ~{formatEuro((totalMonthIncome * (Number(subcategory.limitPercent) || 0)) / 100)}
+                          ~{formatEuro((totalMonthIncome * (parseAmountInput(subcategory.limitPercent) || 0)) / 100)}
                         </span>
                       </label>
                     ) : (
                       <label className="form-field">
                         <span>Budget (€)</span>
-                        <input
-                          type="number"
+                        <AmountInput
                           inputMode="decimal"
                           step="0.01"
                           value={subcategory.limit}
@@ -2445,6 +2463,8 @@ function App() {
     return null;
   });
   const [activeSection, setActiveSection] = useState<SectionId>('dashboard');
+  const isMobile = useIsMobile();
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState('Pronto. Seleziona una sezione o crea una nuova operazione.');
   const [customLogo, setCustomLogo] = useState<string | null>(() => {
     try {
@@ -4307,8 +4327,8 @@ function App() {
   const filteredTransactions = useMemo(() => {
     let result = orderedTransactions;
 
-    const minVal = filterMinAmount ? parseFloat(filterMinAmount) : NaN;
-    const maxVal = filterMaxAmount ? parseFloat(filterMaxAmount) : NaN;
+    const minVal = filterMinAmount ? parseAmountInput(filterMinAmount) : NaN;
+    const maxVal = filterMaxAmount ? parseAmountInput(filterMaxAmount) : NaN;
     const query = searchQuery.trim().toLowerCase();
 
     if (
@@ -4354,7 +4374,13 @@ function App() {
           const matchAccount = tx.account.toLowerCase().includes(query);
           const matchNote = tx.note?.toLowerCase().includes(query);
           const matchDate = tx.date.includes(query);
-          const matchAmount = String(tx.amount).includes(query);
+          const matchAmount = (() => {
+            if (String(tx.amount).includes(query)) return true;
+            // Consente anche la ricerca per importo scritto con la virgola.
+            const parsedQuery = parseAmountInputStrict(query);
+            if (parsedQuery === null) return false;
+            return Math.abs(Math.abs(tx.amount) - parsedQuery) < 0.005;
+          })();
           const matchReimbursement = (
             (query.includes('rimbors') || query.includes('da rimborsare')) && (
               Boolean(tx.needsReimbursement) ||
@@ -5702,9 +5728,11 @@ function App() {
     });
   }, [budgetCategories, currentMonthExpenseTransactions, currentMonthUpcomingRecurringExpenses, totalMonthIncome]);
 
-  // Automated background evaluation for budget threshold alerts, recurring deadlines and periodic transaction reminders (macOS)
+  // Automated background evaluation for budget threshold alerts, recurring deadlines and periodic transaction reminders (macOS).
+  // On macOS the window is only hidden when closed, so this keeps running in background:
+  // every check is repeated periodically, not only when the data changes.
   useEffect(() => {
-    const timer = setTimeout(() => {
+    const runAllChecks = () => {
       checkAndTriggerFinancialAlerts({
         categories: categoryRows.map((c) => ({
           name: c.name,
@@ -5735,12 +5763,12 @@ function App() {
       checkAndTriggerReimbursementAlerts({ items: reimbursementAlertItems }).catch((err) => {
         console.warn('Reimbursement alert check warning:', err);
       });
-    }, 2500);
+    };
 
-    const intervalTimer = setInterval(() => {
-      const latestTx = transactions.length > 0 ? transactions[0]?.date : undefined;
-      checkTransactionReminder(latestTx).catch(() => {});
-    }, 30 * 60 * 1000);
+    const timer = setTimeout(runAllChecks, 2500);
+    // The checks de-duplicate themselves (one alert per day/month per item), so
+    // running them every 15 minutes only catches the new day's deadlines.
+    const intervalTimer = setInterval(runAllChecks, 15 * 60 * 1000);
 
     return () => {
       clearTimeout(timer);
@@ -5872,7 +5900,7 @@ function App() {
 
   const handleAddRecurringTransaction = (e: FormEvent) => {
     e.preventDefault();
-    const amountVal = parseFloat(recurringDraft.amount);
+    const amountVal = parseAmountInput(recurringDraft.amount);
     if (isNaN(amountVal) || amountVal <= 0) {
       setStatusMessage('Inserisci un importo valido maggiore di zero.');
       return;
@@ -5895,9 +5923,9 @@ function App() {
                 subcategory: recurringDraft.subcategory.trim(),
                 account: recurringDraft.account.trim() || 'Conto principale',
                 frequency: recurringDraft.frequency,
-                dayOfMonth: recurringDraft.frequency === 'monthly' ? parseInt(recurringDraft.dayOfMonth, 10) : undefined,
-                dayOfWeek: recurringDraft.frequency === 'weekly' ? parseInt(recurringDraft.dayOfWeek, 10) : undefined,
-                intervalDays: recurringDraft.frequency === 'custom_days' ? parseInt(recurringDraft.intervalDays, 10) : undefined,
+                dayOfMonth: recurringDraft.frequency === 'monthly' ? parseAmountInput(recurringDraft.dayOfMonth) : undefined,
+                dayOfWeek: recurringDraft.frequency === 'weekly' ? parseAmountInput(recurringDraft.dayOfWeek) : undefined,
+                intervalDays: recurringDraft.frequency === 'custom_days' ? parseAmountInput(recurringDraft.intervalDays) : undefined,
                 startDate: recurringDraft.startDate || getTodayIso(),
                 note: recurringDraft.note.trim(),
                 autoPost: recurringDraft.autoPost,
@@ -5932,9 +5960,9 @@ function App() {
         subcategory: recurringDraft.subcategory.trim(),
         account: recurringDraft.account.trim() || 'Conto principale',
         frequency: recurringDraft.frequency,
-        dayOfMonth: recurringDraft.frequency === 'monthly' ? parseInt(recurringDraft.dayOfMonth, 10) : undefined,
-        dayOfWeek: recurringDraft.frequency === 'weekly' ? parseInt(recurringDraft.dayOfWeek, 10) : undefined,
-        intervalDays: recurringDraft.frequency === 'custom_days' ? parseInt(recurringDraft.intervalDays, 10) : undefined,
+        dayOfMonth: recurringDraft.frequency === 'monthly' ? parseAmountInput(recurringDraft.dayOfMonth) : undefined,
+        dayOfWeek: recurringDraft.frequency === 'weekly' ? parseAmountInput(recurringDraft.dayOfWeek) : undefined,
+        intervalDays: recurringDraft.frequency === 'custom_days' ? parseAmountInput(recurringDraft.intervalDays) : undefined,
         startDate: recurringDraft.startDate || getTodayIso(),
         note: recurringDraft.note.trim(),
         isActive: true,
@@ -5966,7 +5994,7 @@ function App() {
     setEditingRecurringId(tx.id);
     setRecurringDraft({
       merchant: tx.merchant,
-      amount: String(tx.amount),
+      amount: formatAmountInput(tx.amount),
       kind: tx.kind,
       category: tx.category,
       subcategory: tx.subcategory,
@@ -6034,7 +6062,7 @@ function App() {
 
   const handleAddPAC = (e: FormEvent) => {
     e.preventDefault();
-    const amountVal = parseFloat(pacDraft.amount);
+    const amountVal = parseAmountInput(pacDraft.amount);
     if (isNaN(amountVal) || amountVal <= 0) {
       setStatusMessage('Inserisci un importo PAC valido maggiore di zero.');
       return;
@@ -6057,7 +6085,7 @@ function App() {
                 name: pacDraft.name.trim(),
                 assetId: pacDraft.assetId,
                 amount: amountVal,
-                dayOfMonth: parseInt(pacDraft.dayOfMonth, 10) || 1,
+                dayOfMonth: parseAmountInput(pacDraft.dayOfMonth) || 1,
                 startDate: pacDraft.startDate || getTodayIso(),
                 account: pacDraft.account,
                 category: pacDraft.category || 'Investimenti',
@@ -6088,7 +6116,7 @@ function App() {
         name: pacDraft.name.trim(),
         assetId: pacDraft.assetId,
         amount: amountVal,
-        dayOfMonth: parseInt(pacDraft.dayOfMonth, 10) || 1,
+        dayOfMonth: parseAmountInput(pacDraft.dayOfMonth) || 1,
         startDate: pacDraft.startDate || getTodayIso(),
         isActive: true,
         createdAt: Date.now(),
@@ -6121,7 +6149,7 @@ function App() {
     setPacDraft({
       name: pac.name,
       assetId: pac.assetId,
-      amount: String(pac.amount),
+      amount: formatAmountInput(pac.amount),
       dayOfMonth: String(pac.dayOfMonth),
       startDate: pac.startDate,
       account: pac.account || '',
@@ -6235,10 +6263,10 @@ function App() {
 
   const handleAddMortgage = (e: FormEvent) => {
     e.preventDefault();
-    const principalVal = parseFloat(mortgageDraft.principal);
-    const yearsVal = parseInt(mortgageDraft.years, 10);
-    const rateVal = parseFloat(mortgageDraft.annualRatePercent);
-    const dayVal = parseInt(mortgageDraft.installmentDay, 10);
+    const principalVal = parseAmountInput(mortgageDraft.principal);
+    const yearsVal = parseAmountInput(mortgageDraft.years);
+    const rateVal = parseAmountInput(mortgageDraft.annualRatePercent);
+    const dayVal = parseAmountInput(mortgageDraft.installmentDay);
 
     if (!mortgageDraft.name.trim()) {
       setStatusMessage('Inserisci un nome per il mutuo.');
@@ -6274,8 +6302,8 @@ function App() {
                 account: mortgageDraft.account,
                 category: mortgageDraft.category || 'Casa',
                 subcategory: mortgageDraft.subcategory.trim() || 'Rata mutuo',
-                extraMonthlyPayment: Math.max(0, parseFloat(mortgageDraft.extraMonthlyPayment) || 0),
-                initialCosts: Math.max(0, parseFloat(mortgageDraft.initialCosts) || 0),
+                extraMonthlyPayment: Math.max(0, parseAmountInput(mortgageDraft.extraMonthlyPayment) || 0),
+                initialCosts: Math.max(0, parseAmountInput(mortgageDraft.initialCosts) || 0),
                 notes: mortgageDraft.notes.trim(),
                 autoPost: mortgageDraft.autoPost,
               }
@@ -6299,8 +6327,8 @@ function App() {
         account: mortgageDraft.account,
         category: mortgageDraft.category || 'Casa',
         subcategory: mortgageDraft.subcategory.trim() || 'Rata mutuo',
-        extraMonthlyPayment: Math.max(0, parseFloat(mortgageDraft.extraMonthlyPayment) || 0),
-        initialCosts: Math.max(0, parseFloat(mortgageDraft.initialCosts) || 0),
+        extraMonthlyPayment: Math.max(0, parseAmountInput(mortgageDraft.extraMonthlyPayment) || 0),
+        initialCosts: Math.max(0, parseAmountInput(mortgageDraft.initialCosts) || 0),
         notes: mortgageDraft.notes.trim(),
         isActive: true,
         autoPost: mortgageDraft.autoPost !== false,
@@ -6320,17 +6348,17 @@ function App() {
     setMortgageDraft({
       name: m.name,
       bank: m.bank,
-      principal: String(m.principal),
+      principal: formatAmountInput(m.principal),
       startDate: m.startDate,
       years: String(m.years),
-      annualRatePercent: String(m.annualRatePercent),
+      annualRatePercent: formatAmountInput(m.annualRatePercent),
       type: m.type,
       installmentDay: String(m.installmentDay),
       account: m.account,
       category: m.category,
       subcategory: m.subcategory,
-      extraMonthlyPayment: m.extraMonthlyPayment ? String(m.extraMonthlyPayment) : '',
-      initialCosts: m.initialCosts ? String(m.initialCosts) : '',
+      extraMonthlyPayment: m.extraMonthlyPayment ? formatAmountInput(m.extraMonthlyPayment) : '',
+      initialCosts: m.initialCosts ? formatAmountInput(m.initialCosts) : '',
       notes: m.notes,
       autoPost: m.autoPost !== false,
     });
@@ -6451,8 +6479,8 @@ function App() {
       return;
     }
 
-    const rateVal = parseFloat(renegotiationDraft.newAnnualRatePercent);
-    const yearsVal = parseInt(renegotiationDraft.newRemainingYears, 10);
+    const rateVal = parseAmountInput(renegotiationDraft.newAnnualRatePercent);
+    const yearsVal = parseAmountInput(renegotiationDraft.newRemainingYears);
 
     if (isNaN(rateVal) || rateVal < 0) {
       setStatusMessage('Inserisci un nuovo tasso annuo valido (0 o superiore).');
@@ -6467,7 +6495,7 @@ function App() {
       return;
     }
 
-    const costsVal = Math.max(0, parseFloat(renegotiationDraft.costs) || 0);
+    const costsVal = Math.max(0, parseAmountInput(renegotiationDraft.costs) || 0);
 
     const newRen: MortgageRenegotiation = {
       id: `reneg-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
@@ -6532,7 +6560,7 @@ function App() {
       message: `Rimuovere la rinegoziazione del ${formatDisplayDate(reneg.date)} dal mutuo "${target.name}"? Il piano di ammortamento tornerà a usare le condizioni precedenti da quella data.`,
       itemDetails: [
         { label: 'Data', value: formatDisplayDate(reneg.date) },
-        { label: 'Nuovo tasso', value: `${reneg.newAnnualRatePercent.toFixed(2)}%` },
+        { label: 'Nuovo tasso', value: `${formatNumber(reneg.newAnnualRatePercent, 2)}%` },
         { label: 'Nuova durata residua', value: `${reneg.newRemainingYears} anni` },
       ],
       confirmLabel: 'Elimina rinegoziazione',
@@ -6559,7 +6587,7 @@ function App() {
         kind: newAsset.kind,
         institution: newAsset.institution.trim() || ruleData.account,
         quantity: 0,
-        unitValue: Number(newAsset.unitValue) || 1,
+        unitValue: parseAmountInput(newAsset.unitValue) || 1,
         note: 'Creato da regola Cashback / Saveback',
         createdAt: Date.now(),
         ticker: newAsset.ticker?.trim().toUpperCase(),
@@ -6588,7 +6616,7 @@ function App() {
         kind: newAsset.kind,
         institution: newAsset.institution.trim() || (updates.account || 'Conto'),
         quantity: 0,
-        unitValue: Number(newAsset.unitValue) || 1,
+        unitValue: parseAmountInput(newAsset.unitValue) || 1,
         note: 'Creato da regola Cashback / Saveback',
         createdAt: Date.now(),
         ticker: newAsset.ticker?.trim().toUpperCase(),
@@ -6716,7 +6744,7 @@ function App() {
       category: transaction.category,
       subcategory: transaction.subcategory,
       account: transaction.account,
-      amount: Math.abs(transaction.amount).toFixed(2),
+      amount: formatAmountInput(Math.abs(transaction.amount)),
       kind: transaction.kind,
       note: transaction.note,
       needsReimbursement: Boolean(transaction.needsReimbursement),
@@ -6742,7 +6770,7 @@ function App() {
       category: expense.category || 'Entrate',
       subcategory: expense.subcategory || '',
       account: expense.account || accountOptions[0] || 'Conto principale',
-      amount: (remaining > 0 ? remaining : Math.abs(expense.amount)).toFixed(2),
+      amount: formatAmountInput(remaining > 0 ? remaining : Math.abs(expense.amount)),
       kind: 'income',
       note: `Rimborso per la spesa "${expense.merchant}" del ${formatDisplayDate(expense.date)}`,
       needsReimbursement: false,
@@ -6966,7 +6994,7 @@ function App() {
       upsertTransaction(nextTransaction);
       setActiveSection('transazioni');
       setStatusMessage(
-        `Transazione da scontrino aggiunta: ${merchant}, ${amount.toFixed(2)} € (${category}).`
+        `Transazione da scontrino aggiunta: ${merchant}, ${formatNumber(amount, 2)} € (${category}).`
       );
     },
     [upsertTransaction]
@@ -6975,7 +7003,7 @@ function App() {
   const handleSubmitTransaction = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
-    const amountValue = Number(draft.amount.replace(',', '.'));
+    const amountValue = parseAmountInput(draft.amount);
 
     if (!draft.merchant.trim() || !draft.category.trim() || !draft.account.trim()) {
       setStatusMessage('Compila almeno esercente, categoria e conto.');
@@ -7170,8 +7198,8 @@ function App() {
   const handleSubmitAssetTransaction = (event: FormEvent<HTMLFormElement>, assetId: string) => {
     event.preventDefault();
 
-    const quantity = Number(assetTxDraft.quantity.replace(',', '.'));
-    const unitValue = Number(assetTxDraft.unitValue.replace(',', '.'));
+    const quantity = parseAmountInput(assetTxDraft.quantity);
+    const unitValue = parseAmountInput(assetTxDraft.unitValue);
 
     if (!assetTxDraft.date || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(unitValue) || unitValue <= 0) {
       setStatusMessage('Inserisci una data, quantità e valore unitario validi.');
@@ -7268,7 +7296,7 @@ function App() {
 
     const formatAssetPointVal = (val: number) => {
       if (assetChartMode === 'return') {
-        return `${val >= 0 ? '+' : ''}${val.toFixed(2)}%`;
+        return `${val >= 0 ? '+' : ''}${formatNumber(val, 2)}%`;
       }
       return tData && assetChartMode === 'price'
         ? formatTickerCurrency(val, tData.currency)
@@ -7319,7 +7347,7 @@ function App() {
           <div className="mini-stat-card" style={{ padding: '10px 12px', borderRadius: '12px', backgroundColor: 'var(--overlay-subtle)', border: '1px solid var(--border)' }}>
             <span style={{ fontSize: '0.7rem', color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.02em' }}>Rendimento (ROI)</span>
             <strong style={{ fontSize: '1rem', display: 'block', marginTop: '2px', color: perf.roiPercent > 0 ? 'var(--success)' : perf.roiPercent < 0 ? 'var(--danger)' : 'var(--muted)' }}>
-              {perf.roiPercent > 0 ? '+' : ''}{perf.roiPercent.toFixed(2)}%
+              {perf.roiPercent > 0 ? '+' : ''}{formatNumber(perf.roiPercent, 2)}%
             </strong>
             <span style={{ fontSize: '0.68rem', color: perf.pnlEuro > 0 ? 'var(--success)' : perf.pnlEuro < 0 ? 'var(--danger)' : 'var(--muted)' }}>
               {perf.pnlEuro >= 0 ? '+' : ''}{formatEuro(perf.pnlEuro)}
@@ -7626,7 +7654,7 @@ function App() {
             <div className="form-row" style={{ gap: '0.5rem', display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
               <label style={{ margin: 0 }}>
                 <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>Data</span>
-                <input type="date" value={assetTxDraft.date} onChange={(event) => setAssetTxDraft((current) => ({ ...current, date: event.target.value }))} required style={{ padding: '5px 8px', fontSize: '0.8rem', borderRadius: '6px' }} />
+                <DateInput value={assetTxDraft.date} onChange={(event) => setAssetTxDraft((current) => ({ ...current, date: event.target.value }))} required style={{ padding: '5px 8px', fontSize: '0.8rem', borderRadius: '6px' }} />
               </label>
               <label style={{ margin: 0 }}>
                 <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>Operazione</span>
@@ -7639,11 +7667,11 @@ function App() {
             <div className="form-row" style={{ gap: '0.5rem', display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
               <label style={{ margin: 0 }}>
                 <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>Quantità</span>
-                <input value={assetTxDraft.quantity} onChange={(event) => setAssetTxDraft((current) => ({ ...current, quantity: event.target.value }))} placeholder="0" required inputMode="decimal" style={{ padding: '5px 8px', fontSize: '0.8rem', borderRadius: '6px' }} />
+                <AmountInput value={assetTxDraft.quantity} onChange={(event) => setAssetTxDraft((current) => ({ ...current, quantity: event.target.value }))} placeholder="0" required step="any" style={{ padding: '5px 8px', fontSize: '0.8rem', borderRadius: '6px' }} />
               </label>
               <label style={{ margin: 0 }}>
                 <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>Prezzo Unitario (€)</span>
-                <input value={assetTxDraft.unitValue} onChange={(event) => setAssetTxDraft((current) => ({ ...current, unitValue: event.target.value }))} placeholder={asset.unitValue.toString()} required inputMode="decimal" style={{ padding: '5px 8px', fontSize: '0.8rem', borderRadius: '6px' }} />
+                <AmountInput value={assetTxDraft.unitValue} onChange={(event) => setAssetTxDraft((current) => ({ ...current, unitValue: event.target.value }))} placeholder={formatAmountInput(asset.unitValue)} required step="any" style={{ padding: '5px 8px', fontSize: '0.8rem', borderRadius: '6px' }} />
               </label>
             </div>
             <label style={{ margin: 0 }}>
@@ -7896,8 +7924,7 @@ function App() {
                   <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                     <label style={{ display: 'flex', flexDirection: 'column', fontSize: '0.7rem', color: 'var(--muted)' }}>
                       <span>Inizio intervallo</span>
-                      <input
-                        type="date"
+                      <DateInput
                         value={assetRange.start}
                         onChange={(e) => setAssetRange(curr => ({ ...curr, start: e.target.value }))}
                         style={{
@@ -7914,8 +7941,7 @@ function App() {
                     </label>
                     <label style={{ display: 'flex', flexDirection: 'column', fontSize: '0.7rem', color: 'var(--muted)' }}>
                       <span>Fine intervallo</span>
-                      <input
-                        type="date"
+                      <DateInput
                         value={assetRange.end}
                         onChange={(e) => setAssetRange(curr => ({ ...curr, end: e.target.value }))}
                         style={{
@@ -7996,8 +8022,8 @@ function App() {
 
               <div className="line-chart asset-line-chart" aria-label="Andamento del portafoglio asset" style={{ height: '110px', position: 'relative' }}>
                 <div className="line-chart-scale" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', height: '100%', position: 'absolute', left: 0, top: 0, fontSize: '0.65rem', color: 'var(--muted)', zIndex: 1, pointerEvents: 'none', padding: '4px 0' }}>
-                  <span>{portfolioChartMode === 'no-transactions' ? `${assetTrendMax >= 0 ? '+' : ''}${assetTrendMax.toFixed(2)}%` : formatEuro(assetTrendMax)}</span>
-                  <span>{portfolioChartMode === 'no-transactions' ? `${assetTrendMin >= 0 ? '+' : ''}${assetTrendMin.toFixed(2)}%` : formatEuro(assetTrendMin)}</span>
+                  <span>{portfolioChartMode === 'no-transactions' ? `${assetTrendMax >= 0 ? '+' : ''}${formatNumber(assetTrendMax, 2)}%` : formatEuro(assetTrendMax)}</span>
+                  <span>{portfolioChartMode === 'no-transactions' ? `${assetTrendMin >= 0 ? '+' : ''}${formatNumber(assetTrendMin, 2)}%` : formatEuro(assetTrendMin)}</span>
                 </div>
                 <svg 
                   viewBox="0 0 100 100" 
@@ -8155,7 +8181,7 @@ function App() {
                       fontFamily: 'var(--font-mono)'
                     }}>
                       {portfolioChartMode === 'no-transactions'
-                        ? `${assetPortfolioTrend[hoveredPointIndex].value >= 0 ? '+' : ''}${assetPortfolioTrend[hoveredPointIndex].value.toFixed(2)}%`
+                        ? `${assetPortfolioTrend[hoveredPointIndex].value >= 0 ? '+' : ''}${formatNumber(assetPortfolioTrend[hoveredPointIndex].value, 2)}%`
                         : formatEuro(assetPortfolioTrend[hoveredPointIndex].value)}
                     </strong>
                     {portfolioChartMode === 'no-transactions' && (
@@ -8179,7 +8205,7 @@ function App() {
                       fontFamily: 'var(--font-mono)'
                     }}>
                       {portfolioChartMode === 'no-transactions'
-                        ? `${point.value >= 0 ? '+' : ''}${point.value.toFixed(2)}%`
+                        ? `${point.value >= 0 ? '+' : ''}${formatNumber(point.value, 2)}%`
                         : formatEuro(point.value)}
                     </strong>
                   </div>
@@ -8291,7 +8317,7 @@ function App() {
                           {hoveredAllocationSlice.name}
                         </span>
                         <strong style={{ fontSize: '0.8rem', color: hoveredAllocationSlice.color, fontFamily: 'var(--font-mono)', display: 'block', marginTop: '1px' }}>
-                          {hoveredAllocationSlice.percentage.toFixed(1)}%
+                          {formatNumber(hoveredAllocationSlice.percentage, 1)}%
                         </strong>
                       </>
                     ) : (
@@ -8349,7 +8375,7 @@ function App() {
                             {item.label}
                           </span>
                           <span style={{ fontSize: '0.68rem', color: 'var(--muted)', fontFamily: 'var(--font-mono)', marginTop: '1px' }}>
-                            {formatEuro(item.value)} <span style={{ opacity: 0.7, fontSize: '0.625rem' }}>({item.percentage.toFixed(1)}%)</span>
+                            {formatEuro(item.value)} <span style={{ opacity: 0.7, fontSize: '0.625rem' }}>({formatNumber(item.percentage, 1)}%)</span>
                           </span>
                         </div>
                       </div>
@@ -8659,7 +8685,7 @@ function App() {
                             </div>
                             {tData && (
                               <div style={{ fontSize: '0.68rem', color: tData.price >= tData.previousClose ? 'var(--success)' : 'var(--danger)' }}>
-                                ● {tData.price >= tData.previousClose ? '+' : ''}{((tData.price - tData.previousClose) / (tData.previousClose || 1) * 100).toFixed(2)}%
+                                ● {tData.price >= tData.previousClose ? '+' : ''}{formatNumber(((tData.price - tData.previousClose) / (tData.previousClose || 1) * 100), 2)}%
                               </div>
                             )}
                           </td>
@@ -8679,7 +8705,7 @@ function App() {
                                 }}
                               >
                                 {perf.roiPercent > 0 ? '▲ +' : perf.roiPercent < 0 ? '▼ ' : ''}
-                                {perf.roiPercent.toFixed(2)}%
+                                {formatNumber(perf.roiPercent, 2)}%
                               </span>
                               <span
                                 style={{
@@ -8765,7 +8791,7 @@ function App() {
                             <td style={{ padding: '12px 14px', textAlign: 'right' }}>
                               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
                                 <span style={{ fontSize: '0.95rem', color: totalRoi >= 0 ? 'var(--success)' : 'var(--danger)' }}>
-                                  {totalRoi > 0 ? '▲ +' : totalRoi < 0 ? '▼ ' : ''}{totalRoi.toFixed(2)}%
+                                  {totalRoi > 0 ? '▲ +' : totalRoi < 0 ? '▼ ' : ''}{formatNumber(totalRoi, 2)}%
                                 </span>
                                 <span style={{ fontSize: '0.72rem', color: totalPnl >= 0 ? 'var(--success)' : 'var(--danger)' }}>
                                   {totalPnl >= 0 ? '+' : ''}{formatEuro(totalPnl)}
@@ -8893,14 +8919,14 @@ function App() {
                       <span>PMC: <strong style={{ color: 'var(--text)' }}>{formatEuro(perf.pmc)}</strong></span>
                       <span>Quotazione: <strong style={{ color: 'var(--text)' }}>{tData && typeof tData.price === 'number' ? formatTickerCurrency(tData.price, tData.currency) : formatEuro(asset.unitValue)}</strong></span>
                       <span style={{ color: perf.roiPercent > 0 ? 'var(--success)' : perf.roiPercent < 0 ? 'var(--danger)' : 'var(--muted)', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                        ROI: {perf.roiPercent > 0 ? '▲ +' : perf.roiPercent < 0 ? '▼ ' : ''}{perf.roiPercent.toFixed(2)}%
+                        ROI: {perf.roiPercent > 0 ? '▲ +' : perf.roiPercent < 0 ? '▼ ' : ''}{formatNumber(perf.roiPercent, 2)}%
                         <span style={{ fontSize: '0.72rem', opacity: 0.85, fontWeight: 500 }}>({perf.pnlEuro >= 0 ? '+' : ''}{formatEuro(perf.pnlEuro)})</span>
                       </span>
                       {tData ? (
                         <span style={{ color: tData.price >= tData.previousClose ? 'var(--success)' : 'var(--danger)', display: 'flex', alignItems: 'center', gap: '4px', marginLeft: 'auto' }}>
                           <span style={{ fontSize: '0.55rem' }}>●</span> Oggi: <strong style={{ fontFamily: 'var(--font-mono)', color: 'var(--text)' }}>{formatTickerCurrency(tData.price, tData.currency)}</strong>
                           <span style={{ fontSize: '0.7rem', fontWeight: 600 }}>
-                            ({tData.price >= tData.previousClose ? '+' : ''}{((tData.price - tData.previousClose) / (tData.previousClose || 1) * 100).toFixed(2)}%)
+                            ({tData.price >= tData.previousClose ? '+' : ''}{formatNumber(((tData.price - tData.previousClose) / (tData.previousClose || 1) * 100), 2)}%)
                           </span>
                         </span>
                       ) : null}
@@ -9010,11 +9036,11 @@ function App() {
                   <>
                     <label className="form-field">
                       <span>Quantità</span>
-                      <input value={assetDraft.quantity} onChange={(event) => setAssetDraft((current) => ({ ...current, quantity: event.target.value }))} placeholder="0" inputMode="decimal" />
+                      <AmountInput value={assetDraft.quantity} onChange={(event) => setAssetDraft((current) => ({ ...current, quantity: event.target.value }))} placeholder="0" step="any" />
                     </label>
                     <label className="form-field">
                       <span>Quotazione (€)</span>
-                      <input value={assetDraft.unitValue} onChange={(event) => setAssetDraft((current) => ({ ...current, unitValue: event.target.value }))} placeholder="0.00" inputMode="decimal" />
+                      <AmountInput value={assetDraft.unitValue} onChange={(event) => setAssetDraft((current) => ({ ...current, unitValue: event.target.value }))} placeholder="0,00" step="any" />
                     </label>
                   </>
                 ) : null}
@@ -9370,14 +9396,14 @@ function App() {
     event.preventDefault();
 
     const limitType = budgetDraft.limitType || 'fixed';
-    const limitPercentNum = budgetDraft.limitPercent.trim() === '' ? 0 : Number(budgetDraft.limitPercent.replace(',', '.'));
-    const normalizedLimit = budgetDraft.limit.trim() === '' ? 0 : Number(budgetDraft.limit.replace(',', '.'));
+    const limitPercentNum = budgetDraft.limitPercent.trim() === '' ? 0 : parseAmountInput(budgetDraft.limitPercent);
+    const normalizedLimit = budgetDraft.limit.trim() === '' ? 0 : parseAmountInput(budgetDraft.limit);
 
     const normalizedSubcategories = budgetDraft.subcategories
       .map((subcategory) => {
         const subLimitType = subcategory.limitType || 'fixed';
-        const subLimitPercentNum = subcategory.limitPercent.trim() === '' ? 0 : Number(subcategory.limitPercent.replace(',', '.'));
-        const subNormalizedLimit = subcategory.limit.trim() === '' ? 0 : Number(subcategory.limit.replace(',', '.'));
+        const subLimitPercentNum = subcategory.limitPercent.trim() === '' ? 0 : parseAmountInput(subcategory.limitPercent);
+        const subNormalizedLimit = subcategory.limit.trim() === '' ? 0 : parseAmountInput(subcategory.limit);
 
         return {
           id: subcategory.id,
@@ -9513,8 +9539,8 @@ function App() {
     let unitValue = 0;
 
     if (editingAssetId) {
-      quantity = Number(assetDraft.quantity.replace(',', '.'));
-      unitValue = Number(assetDraft.unitValue.replace(',', '.'));
+      quantity = parseAmountInput(assetDraft.quantity);
+      unitValue = parseAmountInput(assetDraft.unitValue);
       if (!Number.isFinite(quantity) || quantity < 0 || !Number.isFinite(unitValue) || unitValue < 0) {
         setStatusMessage('Inserisci una quantità e quotazione valide.');
         return;
@@ -9638,8 +9664,7 @@ function App() {
             <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
               <label style={{ display: 'flex', flexDirection: 'column', fontSize: '0.75rem', color: 'var(--muted)' }}>
                 <span>Inizio intervallo</span>
-                <input
-                  type="date"
+                <DateInput
                   value={reportRange.start}
                   style={{
                     background: 'var(--input-bg)',
@@ -9656,8 +9681,7 @@ function App() {
               </label>
               <label style={{ display: 'flex', flexDirection: 'column', fontSize: '0.75rem', color: 'var(--muted)' }}>
                 <span>Fine intervallo</span>
-                <input
-                  type="date"
+                <DateInput
                   value={reportRange.end}
                   style={{
                     background: 'var(--input-bg)',
@@ -9802,7 +9826,7 @@ function App() {
                         {formatEuro(hoveredSlice.spent)}
                       </div>
                       <div style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: '1px' }}>
-                        {hoveredSlice.percent.toFixed(1)}%
+                        {formatNumber(hoveredSlice.percent, 1)}%
                       </div>
                     </>
                   ) : (
@@ -9849,7 +9873,7 @@ function App() {
                           <div style={{ textAlign: 'right' }}>
                             <strong style={{ fontSize: '0.85rem', color: 'var(--text)' }}>{formatEuro(cat.spent)}</strong>
                             <small style={{ fontSize: '0.7rem', color: 'var(--muted)', marginLeft: '6px' }}>
-                              ({((cat.spent / reportExpenseTotal) * 100).toFixed(1)}%)
+                              ({formatNumber(((cat.spent / reportExpenseTotal) * 100), 1)}%)
                             </small>
                           </div>
                         </div>
@@ -9896,7 +9920,7 @@ function App() {
                                 <div>
                                   <strong>{formatEuro(sub.spent)}</strong>
                                   <small style={{ fontSize: '0.65rem', marginLeft: '4px' }}>
-                                    ({((sub.spent / cat.spent) * 100).toFixed(0)}%)
+                                    ({formatNumber(((sub.spent / cat.spent) * 100), 0)}%)
                                   </small>
                                 </div>
                               </div>
@@ -10025,7 +10049,7 @@ function App() {
                 +{formatEuro(filteredSummary.totalIncome)}
               </div>
               <div className="card-subtext">
-                {filteredSummary.totalCount > 0 ? `${((filteredSummary.incomeCount / filteredSummary.totalCount) * 100).toFixed(0)}% del totale movimenti` : '0%'}
+                {filteredSummary.totalCount > 0 ? `${formatNumber(((filteredSummary.incomeCount / filteredSummary.totalCount) * 100), 0)}% del totale movimenti` : '0%'}
               </div>
             </div>
 
@@ -10040,7 +10064,7 @@ function App() {
                 -{formatEuro(filteredSummary.totalExpense)}
               </div>
               <div className="card-subtext">
-                {filteredSummary.totalCount > 0 ? `${((filteredSummary.expenseCount / filteredSummary.totalCount) * 100).toFixed(0)}% del totale movimenti` : '0%'}
+                {filteredSummary.totalCount > 0 ? `${formatNumber(((filteredSummary.expenseCount / filteredSummary.totalCount) * 100), 0)}% del totale movimenti` : '0%'}
               </div>
             </div>
 
@@ -10405,8 +10429,7 @@ function App() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
               <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                 <span style={{ fontSize: '0.72rem', color: 'var(--text)', fontWeight: 600, textTransform: 'uppercase', opacity: 0.85 }}>Da Data</span>
-                <input
-                  type="date"
+                <DateInput
                   value={filterStartDate}
                   onChange={(e) => {
                     setFilterStartDate(e.target.value);
@@ -10426,8 +10449,7 @@ function App() {
 
               <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                 <span style={{ fontSize: '0.72rem', color: 'var(--text)', fontWeight: 600, textTransform: 'uppercase', opacity: 0.85 }}>A Data</span>
-                <input
-                  type="date"
+                <DateInput
                   value={filterEndDate}
                   onChange={(e) => {
                     setFilterEndDate(e.target.value);
@@ -10526,8 +10548,7 @@ function App() {
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
               <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                 <span style={{ fontSize: '0.72rem', color: 'var(--text)', fontWeight: 600, textTransform: 'uppercase', opacity: 0.85 }}>Importo Minimo (€)</span>
-                <input
-                  type="number"
+                <AmountInput
                   placeholder="es. 10"
                   value={filterMinAmount}
                   onChange={(e) => {
@@ -10548,8 +10569,7 @@ function App() {
 
               <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                 <span style={{ fontSize: '0.72rem', color: 'var(--text)', fontWeight: 600, textTransform: 'uppercase', opacity: 0.85 }}>Importo Massimo (€)</span>
-                <input
-                  type="number"
+                <AmountInput
                   placeholder="es. 1000"
                   value={filterMaxAmount}
                   onChange={(e) => {
@@ -10737,8 +10757,7 @@ function App() {
               <div className="bulk-editor-grid">
                 <label className="form-field">
                   <span>Nuova Data</span>
-                  <input
-                    type="date"
+                  <DateInput
                     value={bulkDraft.date}
                     onChange={(event) => setBulkDraft((current) => ({ ...current, date: event.target.value }))}
                   />
@@ -11520,8 +11539,8 @@ function App() {
                     {acc.totalBalance !== 0 && (
                       <div style={{ marginTop: '2px' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.675rem', color: 'var(--muted)', marginBottom: '4px' }}>
-                          <span>Liquidità: {acc.totalBalance > 0 ? ((Math.max(0, acc.liquidity) / acc.totalBalance) * 100).toFixed(0) : '0'}%</span>
-                          <span>Asset: {acc.totalBalance > 0 ? ((Math.max(0, acc.assetsValue) / acc.totalBalance) * 100).toFixed(0) : '0'}%</span>
+                          <span>Liquidità: {acc.totalBalance > 0 ? formatNumber(((Math.max(0, acc.liquidity) / acc.totalBalance) * 100), 0) : '0'}%</span>
+                          <span>Asset: {acc.totalBalance > 0 ? formatNumber(((Math.max(0, acc.assetsValue) / acc.totalBalance) * 100), 0) : '0'}%</span>
                         </div>
                         <div style={{ height: '4px', borderRadius: '2px', background: 'var(--overlay-subtle)', display: 'flex', overflow: 'hidden' }}>
                           <div style={{ width: `${acc.totalBalance > 0 ? (Math.max(0, acc.liquidity) / acc.totalBalance) * 100 : 0}%`, background: 'var(--info)' }} />
@@ -11595,16 +11614,14 @@ function App() {
               <div className="report-range" style={{ margin: 0, flex: '1 1 320px' }}>
                 <label className="form-field" style={{ margin: 0 }}>
                   <span>Inizio intervallo</span>
-                  <input
-                    type="date"
+                  <DateInput
                     value={reportRange.start}
                     onChange={(event) => setReportRange((current) => ({ ...current, start: event.target.value }))}
                   />
                 </label>
                 <label className="form-field" style={{ margin: 0 }}>
                   <span>Fine intervallo</span>
-                  <input
-                    type="date"
+                  <DateInput
                     value={reportRange.end}
                     onChange={(event) => setReportRange((current) => ({ ...current, end: event.target.value }))}
                   />
@@ -11849,7 +11866,7 @@ function App() {
                             {formatEuro(hoveredSlice.spent)}
                           </div>
                           <div style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: '1px' }}>
-                            {hoveredSlice.percent.toFixed(1)}%
+                            {formatNumber(hoveredSlice.percent, 1)}%
                           </div>
                         </>
                       ) : (
@@ -11896,7 +11913,7 @@ function App() {
                               <div style={{ textAlign: 'right' }}>
                                 <strong style={{ fontSize: '0.84rem', color: 'var(--text)' }}>{formatEuro(cat.spent)}</strong>
                                 <small style={{ fontSize: '0.7rem', color: 'var(--muted)', marginLeft: '6px' }}>
-                                  ({((cat.spent / reportExpenseTotal) * 100).toFixed(1)}%)
+                                  ({formatNumber(((cat.spent / reportExpenseTotal) * 100), 1)}%)
                                 </small>
                               </div>
                             </div>
@@ -11943,7 +11960,7 @@ function App() {
                                     <div>
                                       <strong>{formatEuro(sub.spent)}</strong>
                                       <small style={{ fontSize: '0.65rem', marginLeft: '4px' }}>
-                                        ({((sub.spent / cat.spent) * 100).toFixed(0)}%)
+                                        ({formatNumber(((sub.spent / cat.spent) * 100), 0)}%)
                                       </small>
                                     </div>
                                   </div>
@@ -12068,9 +12085,9 @@ function App() {
     }
 
     // Anteprima live del mutuo in fase di inserimento/modifica
-    const draftPrincipal = parseFloat(mortgageDraft.principal);
-    const draftYears = parseInt(mortgageDraft.years, 10);
-    const draftRate = parseFloat(mortgageDraft.annualRatePercent);
+    const draftPrincipal = parseAmountInput(mortgageDraft.principal);
+    const draftYears = parseAmountInput(mortgageDraft.years);
+    const draftRate = parseAmountInput(mortgageDraft.annualRatePercent);
     const draftSim =
       !isNaN(draftPrincipal) && draftPrincipal > 0 && !isNaN(draftYears) && draftYears > 0 && !isNaN(draftRate) && draftRate >= 0
         ? simulateMortgageTimeline({
@@ -12079,8 +12096,8 @@ function App() {
             annualRatePercent: draftRate,
             type: mortgageDraft.type,
             startDate: mortgageDraft.startDate || getTodayIso(),
-            installmentDay: parseInt(mortgageDraft.installmentDay, 10) || 1,
-            extraMonthlyPayment: parseFloat(mortgageDraft.extraMonthlyPayment) || 0,
+            installmentDay: parseAmountInput(mortgageDraft.installmentDay) || 1,
+            extraMonthlyPayment: parseAmountInput(mortgageDraft.extraMonthlyPayment) || 0,
             renegotiations: editingMortgageId
               ? (mortgages.find((m) => m.id === editingMortgageId)?.renegotiations || []).map((r) => ({
                   date: r.date,
@@ -12094,8 +12111,8 @@ function App() {
     // Anteprima rinegoziazione (mutuo selezionato + nuove condizioni in bozza)
     const renegTarget = renegotiationForId ? mortgages.find((m) => m.id === renegotiationForId) || null : null;
     const renegTargetCurrentSim = renegTarget ? simulateMortgageTimeline(mortgageToTimelineInput(renegTarget)) : null;
-    const renegRate = parseFloat(renegotiationDraft.newAnnualRatePercent);
-    const renegYears = parseInt(renegotiationDraft.newRemainingYears, 10);
+    const renegRate = parseAmountInput(renegotiationDraft.newAnnualRatePercent);
+    const renegYears = parseAmountInput(renegotiationDraft.newRemainingYears);
     const renegSim =
       renegTarget && renegotiationDraft.date && !isNaN(renegRate) && renegRate >= 0 && !isNaN(renegYears) && renegYears > 0
         ? simulateMortgageTimeline({
@@ -12714,8 +12731,7 @@ function App() {
                   </label>
                   <label className="form-field">
                     <span>Importo (€)</span>
-                    <input
-                      type="number"
+                    <AmountInput
                       step="any"
                       value={recurringDraft.amount}
                       onChange={(e) => setRecurringDraft(prev => ({ ...prev, amount: e.target.value }))}
@@ -12810,9 +12826,8 @@ function App() {
                   {recurringDraft.frequency === 'custom_days' && (
                     <label className="form-field">
                       <span>Ogni quanti giorni</span>
-                      <input
-                        type="number"
-                        min="1"
+                      <AmountInput
+                        min={1}
                         value={recurringDraft.intervalDays}
                         onChange={(e) => setRecurringDraft(prev => ({ ...prev, intervalDays: e.target.value }))}
                         placeholder="15"
@@ -12823,8 +12838,7 @@ function App() {
 
                   <label className="form-field">
                     <span>Data d'Inizio</span>
-                    <input
-                      type="date"
+                    <DateInput
                       value={recurringDraft.startDate}
                       onChange={(e) => setRecurringDraft(prev => ({ ...prev, startDate: e.target.value }))}
                       required
@@ -13019,8 +13033,7 @@ function App() {
                     </label>
                     <label className="form-field">
                       <span>Versamento (€/mese)</span>
-                      <input
-                        type="number"
+                      <AmountInput
                         step="any"
                         value={pacDraft.amount}
                         onChange={(e) => setPacDraft(prev => ({ ...prev, amount: e.target.value }))}
@@ -13068,8 +13081,7 @@ function App() {
                     </label>
                     <label className="form-field" style={{ gridColumn: 'span 2' }}>
                       <span>Data d'Inizio</span>
-                      <input
-                        type="date"
+                      <DateInput
                         value={pacDraft.startDate}
                         onChange={(e) => setPacDraft(prev => ({ ...prev, startDate: e.target.value }))}
                         required
@@ -13347,10 +13359,9 @@ function App() {
                     </label>
                     <label className="form-field">
                       <span>Capitale Erogato (€)</span>
-                      <input
-                        type="number"
+                      <AmountInput
                         step="any"
-                        min="0"
+                        min={0}
                         value={mortgageDraft.principal}
                         onChange={(e) => setMortgageDraft(prev => ({ ...prev, principal: e.target.value }))}
                         placeholder="0.00"
@@ -13359,8 +13370,7 @@ function App() {
                     </label>
                     <label className="form-field">
                       <span>Data Erogazione / Inizio Piano</span>
-                      <input
-                        type="date"
+                      <DateInput
                         value={mortgageDraft.startDate}
                         onChange={(e) => setMortgageDraft(prev => ({ ...prev, startDate: e.target.value }))}
                         required
@@ -13379,9 +13389,8 @@ function App() {
                     </label>
                     <label className="form-field">
                       <span>Durata (anni)</span>
-                      <input
-                        type="number"
-                        min="1"
+                      <AmountInput
+                        min={1}
                         value={mortgageDraft.years}
                         onChange={(e) => setMortgageDraft(prev => ({ ...prev, years: e.target.value }))}
                         placeholder="25"
@@ -13390,10 +13399,9 @@ function App() {
                     </label>
                     <label className="form-field">
                       <span>Tasso Annuo TAN (%)</span>
-                      <input
-                        type="number"
+                      <AmountInput
                         step="any"
-                        min="0"
+                        min={0}
                         value={mortgageDraft.annualRatePercent}
                         onChange={(e) => setMortgageDraft(prev => ({ ...prev, annualRatePercent: e.target.value }))}
                         placeholder="3.50"
@@ -13444,24 +13452,22 @@ function App() {
                     </label>
                     <label className="form-field">
                       <span>Versamento Extra Mensile (€)</span>
-                      <input
-                        type="number"
+                      <AmountInput
                         step="any"
-                        min="0"
+                        min={0}
                         value={mortgageDraft.extraMonthlyPayment}
                         onChange={(e) => setMortgageDraft(prev => ({ ...prev, extraMonthlyPayment: e.target.value }))}
-                        placeholder="0.00 (opzionale)"
+                        placeholder="0,00 (opzionale)"
                       />
                     </label>
                     <label className="form-field">
                       <span>Spese Iniziali (€)</span>
-                      <input
-                        type="number"
+                      <AmountInput
                         step="any"
-                        min="0"
+                        min={0}
                         value={mortgageDraft.initialCosts}
                         onChange={(e) => setMortgageDraft(prev => ({ ...prev, initialCosts: e.target.value }))}
-                        placeholder="0.00 (opzionale)"
+                        placeholder="0,00 (opzionale)"
                       />
                     </label>
                     <label className="form-field" style={{ gridColumn: 'span 2' }}>
@@ -13644,7 +13650,7 @@ function App() {
                                 </span>
                               </div>
                               <p style={{ fontSize: '0.8rem', color: 'var(--muted)', margin: 0 }}>
-                                {m.bank ? `${m.bank} · ` : ''}{m.annualRatePercent.toFixed(2)}% TAN · {m.years} anni · rata il {m.installmentDay}° · Conto: <strong style={{ color: 'var(--text)' }}>{m.account || 'Predefinito'}</strong>
+                                {m.bank ? `${m.bank} · ` : ''}{formatNumber(m.annualRatePercent, 2)}% TAN · {m.years} anni · rata il {m.installmentDay}° · Conto: <strong style={{ color: 'var(--text)' }}>{m.account || 'Predefinito'}</strong>
                               </p>
                               {m.lastPostedDate && (
                                 <p style={{ fontSize: '0.75rem', color: 'var(--success)', margin: '4px 0 0 0' }}>
@@ -13782,7 +13788,7 @@ function App() {
                                         <div style={{ flex: 1, minWidth: '200px' }}>
                                           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                                             <strong style={{ fontSize: '0.85rem' }}>{formatDisplayDate(r.date)}</strong>
-                                            <span style={{ fontSize: '0.72rem', color: 'var(--info)', fontWeight: 600 }}>Nuovo TAN {r.newAnnualRatePercent.toFixed(2)}%</span>
+                                            <span style={{ fontSize: '0.72rem', color: 'var(--info)', fontWeight: 600 }}>Nuovo TAN {formatNumber(r.newAnnualRatePercent, 2)}%</span>
                                             <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>· Durata residua: {r.newRemainingYears} anni</span>
                                             {r.costs > 0 && <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>· Spese: {formatEuro(r.costs)}</span>}
                                           </div>
@@ -13819,8 +13825,7 @@ function App() {
                                   <div className="form-grid">
                                     <label className="form-field">
                                       <span>Data Applicazione</span>
-                                      <input
-                                        type="date"
+                                      <DateInput
                                         value={renegotiationDraft.date}
                                         onChange={(e) => setRenegotiationDraft(prev => ({ ...prev, date: e.target.value }))}
                                         required
@@ -13828,10 +13833,9 @@ function App() {
                                     </label>
                                     <label className="form-field">
                                       <span>Nuovo TAN Annuo (%)</span>
-                                      <input
-                                        type="number"
+                                      <AmountInput
                                         step="any"
-                                        min="0"
+                                        min={0}
                                         value={renegotiationDraft.newAnnualRatePercent}
                                         onChange={(e) => setRenegotiationDraft(prev => ({ ...prev, newAnnualRatePercent: e.target.value }))}
                                         placeholder="Es. 2.90"
@@ -13840,9 +13844,8 @@ function App() {
                                     </label>
                                     <label className="form-field">
                                       <span>Nuova Durata Residua (anni)</span>
-                                      <input
-                                        type="number"
-                                        min="1"
+                                      <AmountInput
+                                        min={1}
                                         value={renegotiationDraft.newRemainingYears}
                                         onChange={(e) => setRenegotiationDraft(prev => ({ ...prev, newRemainingYears: e.target.value }))}
                                         placeholder="Es. 20"
@@ -13851,13 +13854,12 @@ function App() {
                                     </label>
                                     <label className="form-field">
                                       <span>Spese Sostenute (€)</span>
-                                      <input
-                                        type="number"
+                                      <AmountInput
                                         step="any"
-                                        min="0"
+                                        min={0}
                                         value={renegotiationDraft.costs}
                                         onChange={(e) => setRenegotiationDraft(prev => ({ ...prev, costs: e.target.value }))}
-                                        placeholder="0.00 (opzionale)"
+                                        placeholder="0,00 (opzionale)"
                                       />
                                     </label>
                                     <label className="form-field" style={{ gridColumn: 'span 2' }}>
@@ -14696,7 +14698,7 @@ function App() {
                 </strong>
               </span>
               {dataFileInfo && dataFileInfo.size > 0 && (
-                <span>Dimensione: {(dataFileInfo.size / 1024).toFixed(1)} KB</span>
+                <span>Dimensione: {formatNumber((dataFileInfo.size / 1024), 1)} KB</span>
               )}
             </div>
           </div>
@@ -14838,8 +14840,7 @@ function App() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '16px', marginBottom: '20px' }}>
             <label className="form-field" style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
               <span style={{ fontSize: '0.78rem', color: 'var(--muted)', fontWeight: 600 }}>Data del Capitale Iniziale</span>
-              <input
-                type="date"
+              <DateInput
                 value={openingDate}
                 onChange={(event) => {
                   const val = event.target.value || '2026-01-01';
@@ -14865,12 +14866,11 @@ function App() {
                 <div style={{ marginTop: '12px', maxWidth: '300px', margin: '12px auto 0', textAlign: 'left' }}>
                   <label className="form-field" style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                     <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>Capitale Iniziale Fallback (€)</span>
-                    <input
-                      type="number"
+                    <AmountInput
                       step="any"
                       value={storedOpeningCash}
                       onChange={(event) => {
-                        const val = Number(event.target.value) || 0;
+                        const val = parseAmountInput(event.target.value) || 0;
                         setStoredOpeningCash(val);
                         setStatusMessage(`Cassa iniziale di fallback aggiornata a ${formatEuro(val)}.`);
                       }}
@@ -14903,13 +14903,12 @@ function App() {
                         <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>Saldo iniziale al {formatDisplayDate(openingDate)}</span>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', maxWidth: '180px', minWidth: '140px' }}>
-                        <input
-                          type="number"
+                        <AmountInput
                           step="any"
                           value={val === 0 ? '' : val}
                           placeholder="0.00"
                           onChange={(event) => {
-                            const inputVal = event.target.value === '' ? 0 : Number(event.target.value);
+                            const inputVal = event.target.value === '' ? 0 : parseAmountInput(event.target.value);
                             setAccountInitialCapitals((prev) => ({
                               ...prev,
                               [accountName]: inputVal,
@@ -15238,7 +15237,7 @@ function App() {
   return (
     <div className="app-shell" style={{ position: 'relative' }}>
       {renderBackgroundPattern()}
-      <aside className="sidebar" style={{ zIndex: 1 }}>
+      <aside className="sidebar" style={{ zIndex: 1 }} hidden={isMobile}>
         <div className="brand" style={{ position: 'relative' }}>
           <img className="brand-mark" src={customLogo || 'icon.png'} alt="" aria-hidden="true" />
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -15313,6 +15312,83 @@ function App() {
           </button>
         </div>
       </aside>
+
+      {isMobile && (
+        <>
+          <nav className="mobile-tabbar" aria-label="Navigazione principale">
+            {MOBILE_PRIMARY_SECTIONS.map((id) => {
+              const Icon = SECTION_ICONS[id];
+              const label = sections.find((section) => section.id === id)?.label ?? id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  className={`mobile-tab ${activeSection === id ? 'active' : ''}`}
+                  onClick={() => { setMobileMoreOpen(false); handleSectionChange(id); window.scrollTo({ top: 0 }); }}
+                >
+                  <Icon size={22} />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              className={`mobile-tab ${mobileMoreOpen || !MOBILE_PRIMARY_SECTIONS.includes(activeSection) ? 'active' : ''}`}
+              onClick={() => setMobileMoreOpen((open) => !open)}
+            >
+              <MoreHorizontal size={22} />
+              <span>Altro</span>
+            </button>
+          </nav>
+
+          {mobileMoreOpen && (
+            <div className="mobile-sheet-backdrop" onClick={() => setMobileMoreOpen(false)}>
+              <div className="mobile-sheet" role="dialog" aria-label="Altre sezioni" onClick={(event) => event.stopPropagation()}>
+                <div className="mobile-sheet-handle" />
+                {sections.filter((section) => !MOBILE_PRIMARY_SECTIONS.includes(section.id)).map((section) => {
+                  const Icon = SECTION_ICONS[section.id];
+                  return (
+                    <button
+                      key={section.id}
+                      type="button"
+                      className={`mobile-sheet-item ${activeSection === section.id ? 'active' : ''}`}
+                      onClick={() => { setMobileMoreOpen(false); handleSectionChange(section.id); window.scrollTo({ top: 0 }); }}
+                    >
+                      <Icon size={20} />
+                      <span>{section.label}</span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="mobile-sheet-item"
+                  onClick={() => {
+                    const nextVal = !hideNumbers;
+                    setHideNumbers(nextVal);
+                    setStatusMessage(nextVal ? 'Modalità privacy attivata: cifre oscurate.' : 'Modalità privacy disattivata: cifre visibili.');
+                  }}
+                >
+                  {hideNumbers ? <EyeOff size={20} /> : <Eye size={20} />}
+                  <span>{hideNumbers ? 'Mostra cifre' : 'Oscura numeri'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="mobile-fab"
+            aria-label="Nuova transazione"
+            onClick={() => {
+              setMobileMoreOpen(false);
+              startNewTransaction();
+              setTimeout(() => document.querySelector('.transaction-form')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
+            }}
+          >
+            <Plus size={26} />
+          </button>
+        </>
+      )}
 
       <main className="workspace" style={{ zIndex: 1, position: 'relative' }}>
         <header className="topbar">

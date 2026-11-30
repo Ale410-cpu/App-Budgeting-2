@@ -167,8 +167,17 @@ export interface BudgetAppBridge {
    * Utile per prendere subito le modifiche fatte sull'altra piattaforma.
    */
   reloadPrimaryFile?: () => Promise<{ success: boolean; data?: any; error?: string }>;
+  /** Stato di "Avvia all'accesso" (app avviata nascosta per le notifiche). */
+  getLaunchAtLogin?: () => Promise<LaunchAtLoginState>;
+  setLaunchAtLogin?: (enabled: boolean) => Promise<LaunchAtLoginState>;
   onUpdateProgress(callback: (progress: UpdateProgress) => void): () => void;
   onDataUpdatedOnDisk(callback: (payload: any) => void): () => void;
+}
+
+export interface LaunchAtLoginState {
+  supported: boolean;
+  enabled: boolean;
+  error?: string;
 }
 
 declare global {

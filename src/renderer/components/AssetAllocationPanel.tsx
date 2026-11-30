@@ -1,5 +1,8 @@
 import React, { useState, useMemo } from 'react';
 import { computeAssetPerformance } from '../utils/assetFinancials';
+import { AmountInput } from './AmountInput';
+import { parseAmountInput } from '../utils/amountInput';
+import { formatNumber } from '../utils/italianNumber';
 
 export type Asset = {
   id: string;
@@ -347,7 +350,7 @@ export const AssetAllocationPanel: React.FC<AssetAllocationPanelProps> = ({
   // Robust Inflow Rebalancing Algorithm:
   // Mathematical optimization to bring under-weight classes closest to targets without selling anything!
   const rebalancePlan = useMemo(() => {
-    const inflow = Math.max(0, parseFloat(newCashToInvest) || 0);
+    const inflow = Math.max(0, parseAmountInput(newCashToInvest));
     if (inflow <= 0 || allocation.totalPortfolioVal <= 0) return [];
 
     const newTotal = allocation.totalPortfolioVal + inflow;
@@ -568,7 +571,7 @@ export const AssetAllocationPanel: React.FC<AssetAllocationPanelProps> = ({
                   background: item.color,
                   transition: 'width 0.3s ease',
                 }}
-                title={`${item.className}: ${item.actualPct.toFixed(1)}% (${formatEuro(item.actualVal)})`}
+                title={`${item.className}: ${formatNumber(item.actualPct, 1)}% (${formatEuro(item.actualVal)})`}
               />
             ))}
           </div>
@@ -633,18 +636,17 @@ export const AssetAllocationPanel: React.FC<AssetAllocationPanelProps> = ({
                           {formatEuro(item.actualVal)}
                         </td>
                         <td style={{ textAlign: 'right', fontWeight: 700, color: item.color, fontSize: '0.92rem' }}>
-                          {item.actualPct.toFixed(1)}%
+                          {formatNumber(item.actualPct, 1)}%
                         </td>
                         <td style={{ textAlign: 'right' }}>
                           {isEditingTargets ? (
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                              <input
-                                type="number"
-                                min="0"
-                                max="100"
+                              <AmountInput
+                                min={0}
+                                max={100}
                                 value={tempTargets[item.className] ?? 0}
                                 onChange={(e) => {
-                                  const v = parseFloat(e.target.value) || 0;
+                                  const v = parseAmountInput(e.target.value);
                                   setTempTargets((prev) => ({ ...prev, [item.className]: v }));
                                 }}
                                 style={{ width: '56px', padding: '3px 6px', borderRadius: '6px', textAlign: 'right', fontSize: '0.8rem', fontWeight: 700 }}
@@ -695,10 +697,10 @@ export const AssetAllocationPanel: React.FC<AssetAllocationPanelProps> = ({
                             {formatEuro(sub.val)}
                           </td>
                           <td style={{ textAlign: 'right', color: 'var(--muted)' }}>
-                            {allocation.totalPortfolioVal > 0 ? ((sub.val / allocation.totalPortfolioVal) * 100).toFixed(1) : 0}%
+                            {allocation.totalPortfolioVal > 0 ? formatNumber(((sub.val / allocation.totalPortfolioVal) * 100), 1) : 0}%
                           </td>
                           <td colSpan={4} style={{ textAlign: 'left', color: 'var(--muted)', fontStyle: 'italic', fontSize: '0.72rem' }}>
-                            {item.actualVal > 0 ? `Rappresenta il ${((sub.val / item.actualVal) * 100).toFixed(0)}% di ${item.className}` : ''}
+                            {item.actualVal > 0 ? `Rappresenta il ${formatNumber(((sub.val / item.actualVal) * 100), 0)}% di ${item.className}` : ''}
                           </td>
                         </tr>
                       ))}
@@ -765,7 +767,7 @@ export const AssetAllocationPanel: React.FC<AssetAllocationPanelProps> = ({
                       {formatEuro(item.currentPrice)}
                     </td>
                     <td style={{ textAlign: 'right', fontWeight: 600 }}>{formatEuro(item.val)}</td>
-                    <td style={{ textAlign: 'right', fontWeight: 700, color: item.color }}>{item.pct.toFixed(1)}%</td>
+                    <td style={{ textAlign: 'right', fontWeight: 700, color: item.color }}>{formatNumber(item.pct, 1)}%</td>
                     <td style={{ textAlign: 'right' }}>
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '1px' }}>
                         <span
@@ -776,7 +778,7 @@ export const AssetAllocationPanel: React.FC<AssetAllocationPanelProps> = ({
                           }}
                         >
                           {item.perf.roiPercent > 0 ? '▲ +' : item.perf.roiPercent < 0 ? '▼ ' : ''}
-                          {item.perf.roiPercent.toFixed(2)}%
+                          {formatNumber(item.perf.roiPercent, 2)}%
                         </span>
                         <span
                           style={{
@@ -904,8 +906,7 @@ export const AssetAllocationPanel: React.FC<AssetAllocationPanelProps> = ({
           <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem' }}>
             <span style={{ color: 'var(--muted)', fontWeight: 600 }}>Capitale da investire:</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <input
-                type="number"
+              <AmountInput
                 value={newCashToInvest}
                 onChange={(e) => setNewCashToInvest(e.target.value)}
                 style={{
@@ -963,7 +964,7 @@ export const AssetAllocationPanel: React.FC<AssetAllocationPanelProps> = ({
                 </div>
 
                 <div style={{ fontSize: '0.74rem', color: 'var(--muted)' }}>
-                  Nuovo peso post-versamento: <strong>{plan.futurePct.toFixed(1)}%</strong> ({formatEuro(plan.futureVal)})
+                  Nuovo peso post-versamento: <strong>{formatNumber(plan.futurePct, 1)}%</strong> ({formatEuro(plan.futureVal)})
                 </div>
 
                 <div style={{ fontSize: '0.72rem', color: 'var(--text)', background: 'var(--overlay-subtle)', padding: '6px 8px', borderRadius: '6px', marginTop: '4px' }}>

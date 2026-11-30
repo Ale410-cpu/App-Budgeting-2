@@ -674,12 +674,12 @@ img.brand-mark:hover {
   width: 100%;
 }
 
+/* L'elenco dei suggerimenti resta nel flusso del modulo (position: static):
+   aprendosi spinge verso il basso i riquadri sottostanti invece di
+   sovrapporli, rimanendo in linea con gli altri campi della griglia. */
 .autocomplete-list {
-  position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
-  z-index: 40;
+  position: static;
+  margin-top: 4px;
   max-height: 260px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -2006,3 +2006,207 @@ img.brand-mark:hover {
 
 
 
+
+/* ================= Mobile (≤768px): tab bar, sheet, FAB ================= */
+.mobile-tabbar,
+.mobile-fab,
+.mobile-sheet-backdrop {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .sidebar[hidden] {
+    display: none !important;
+  }
+
+  .workspace {
+    padding-top: calc(10px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .topbar-actions {
+    flex-wrap: wrap !important;
+    gap: 6px;
+  }
+
+  .topbar-actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .topbar-actions > .pill {
+    padding: 8px 10px;
+    font-size: 0.78rem;
+  }
+
+  .topbar-actions .search {
+    flex: 1 0 100%;
+  }
+
+  .topbar {
+    position: relative;
+    gap: 8px !important;
+    margin: calc(-10px - env(safe-area-inset-top, 0px)) -12px 12px;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .topbar .eyebrow,
+  .topbar-copy {
+    display: none;
+  }
+
+  .topbar h2 {
+    font-size: 1.25rem;
+    margin: 0;
+  }
+
+  .mobile-tabbar {
+    display: flex;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 50;
+    padding: 6px calc(4px + env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) calc(4px + env(safe-area-inset-left, 0px));
+    background: color-mix(in srgb, var(--bg) 92%, transparent);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-top: 1px solid var(--border);
+  }
+
+  .mobile-tab {
+    flex: 1;
+    min-width: 0;
+    min-height: 52px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    background: none;
+    border: 0;
+    color: var(--muted);
+    font-size: 0.66rem;
+    font-weight: 600;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .mobile-tab span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mobile-tab.active {
+    color: var(--accent);
+  }
+
+  .mobile-fab {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: fixed;
+    right: calc(16px + env(safe-area-inset-right, 0px));
+    bottom: calc(80px + env(safe-area-inset-bottom, 0px));
+    z-index: 51;
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    border: 0;
+    background: var(--accent);
+    color: var(--bg);
+    box-shadow: 0 8px 24px var(--accent-glow);
+    cursor: pointer;
+  }
+
+  .mobile-sheet-backdrop {
+    display: flex;
+    align-items: flex-end;
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgba(0, 0, 0, 0.45);
+  }
+
+  .mobile-sheet {
+    width: 100%;
+    max-height: 80dvh;
+    overflow-y: auto;
+    padding: 8px 12px calc(16px + env(safe-area-inset-bottom, 0px));
+    background: var(--bg);
+    border-top: 1px solid var(--border);
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    animation: mobile-sheet-in 0.2s ease-out;
+  }
+
+  .mobile-sheet-handle {
+    width: 40px;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--border);
+    margin: 4px auto 10px;
+  }
+
+  .mobile-sheet-item {
+    width: 100%;
+    min-height: 50px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 0 12px;
+    background: none;
+    border: 0;
+    border-radius: var(--radius-md);
+    color: var(--text);
+    font-size: 0.98rem;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .mobile-sheet-item.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  /* Touch target */
+  .pill,
+  .ghost-button,
+  .primary-button,
+  .danger-button {
+    min-height: 44px;
+  }
+
+  /* Wide tables: horizontal scroll inside the panel */
+  .panel table {
+    display: block;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    white-space: nowrap;
+  }
+
+  /* Charts and SVGs never wider than the screen */
+  .panel svg {
+    max-width: 100%;
+    height: auto;
+  }
+
+  /* Modals: almost full screen with internal scroll */
+  .confirm-modal-card,
+  .notification-modal-card,
+  [role='dialog']:not(.mobile-sheet) {
+    width: calc(100vw - 20px) !important;
+    max-width: calc(100vw - 20px) !important;
+    max-height: calc(100dvh - 40px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)) !important;
+    overflow-y: auto !important;
+  }
+}
+
+@keyframes mobile-sheet-in {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}

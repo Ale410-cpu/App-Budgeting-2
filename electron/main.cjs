@@ -123,12 +123,42 @@ if (!gotTheLock) {
   app.quit();
 } else {
   app.on('second-instance', (_event, commandLine) => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
-    }
+    // The window may be hidden (closed with the red button while the app keeps
+    // running in background for notifications): bring it back.
+    focusMainWindow();
   });
 }
+
+/**
+ * Background mode
+ * ---------------
+ * On macOS closing the window does not quit the app: the window is only hidden,
+ * so the renderer keeps running and the periodic checks (budget, ricorrenze,
+ * rimborsi, promemoria) keep posting system notifications. The app really quits
+ * only with Cmd+Q / menu "Esci" / Dock → Esci (which sets `isQuitting`).
+ *
+ * With "Avvia all'accesso" enabled the app is also started hidden at login, so
+ * notifications keep arriving after a reboot without opening the window.
+ */
+let isQuitting = false;
+app.on('before-quit', () => {
+  isQuitting = true;
+});
+
+const LAUNCH_HIDDEN_ARG = '--hidden';
+
+function wasLaunchedHidden() {
+  if (process.argv.includes(LAUNCH_HIDDEN_ARG)) return true;
+  if (process.platform === 'darwin') {
+    try {
+      return Boolean(app.getLoginItemSettings().wasOpenedAtLogin);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 
 /**
  * QA helper: `BudgetingMacApp --test-notification` posts a real macOS system
@@ -986,6 +1016,8 @@ function scheduleSaveWindowState(win) {
   }, 180);
 }
 
+let hasShownWindowOnce = false;
+
 function createWindow() {
   const winState = loadWindowState();
 
@@ -1012,6 +1044,9 @@ function createWindow() {
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
+      // The window is hidden (not destroyed) when closed: keep its timers at
+      // full speed so the notification checks still run in background.
+      backgroundThrottling: false,
     },
   });
 
@@ -1027,16 +1062,40 @@ function createWindow() {
   mainWindow.on('unmaximize', () => scheduleSaveWindowState(mainWindow));
   mainWindow.on('enter-full-screen', () => scheduleSaveWindowState(mainWindow));
   mainWindow.on('leave-full-screen', () => scheduleSaveWindowState(mainWindow));
-  mainWindow.on('close', () => saveWindowState(mainWindow));
+  mainWindow.on('close', (event) => {
+    saveWindowState(mainWindow);
+    // macOS: hide instead of destroying, so notifications keep working while
+    // the window is closed. Quitting (Cmd+Q, update install) closes for real.
+    if (process.platform !== 'darwin' || isQuitting || isWindowCloseSmokeTest) return;
+    event.preventDefault();
+    const win = mainWindow;
+    if (win.isFullScreen()) {
+      // Hiding a full-screen window leaves an empty black Space behind.
+      win.once('leave-full-screen', () => {
+        if (!win.isDestroyed()) win.hide();
+      });
+      win.setFullScreen(false);
+    } else {
+      win.hide();
+    }
+  });
+
+  // Started at login in background: keep the window hidden until the user
+  // opens the app from the Dock or clicks a notification.
+  const keepHidden = !hasShownWindowOnce && wasLaunchedHidden();
 
   // Smoothly show window when content is rendered
   mainWindow.once('ready-to-show', () => {
+    if (keepHidden) return;
+    hasShownWindowOnce = true;
     mainWindow.show();
   });
 
   // Safety fallback in case ready-to-show event takes too long
   setTimeout(() => {
+    if (keepHidden) return;
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
+      hasShownWindowOnce = true;
       mainWindow.show();
     }
   }, 1400);
@@ -2229,7 +2288,11 @@ ipcMain.handle('app:download-and-install-update', async (event, { downloadUrl, a
  * Focuses the main window — used when the user clicks a system notification.
  */
 function focusMainWindow() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (app.isReady() && !isNotificationSmokeTest) createWindow();
+    return;
+  }
+  hasShownWindowOnce = true;
   if (mainWindow.isMinimized()) mainWindow.restore();
   if (!mainWindow.isVisible()) mainWindow.show();
   mainWindow.focus();
@@ -2300,4 +2363,45 @@ ipcMain.handle('app:notification-capability', async (event) => {
       error: err?.message || String(err),
     };
   }
+});
+
+/**
+ * "Avvia all'accesso": registers the app as a login item that starts hidden,
+ * so reminders are delivered even right after a reboot. Only available in the
+ * packaged app (in dev it would register the bare Electron binary).
+ */
+function getLaunchAtLoginState() {
+  const supported = app.isPackaged && (process.platform === 'darwin' || process.platform === 'win32');
+  if (!supported) return { supported: false, enabled: false };
+  try {
+    const settings = app.getLoginItemSettings({ args: [LAUNCH_HIDDEN_ARG] });
+    return { supported: true, enabled: Boolean(settings.openAtLogin) };
+  } catch (err) {
+    return { supported: false, enabled: false, error: err?.message || String(err) };
+  }
+}
+
+ipcMain.handle('app:get-launch-at-login', async (event) => {
+  if (!validateIpcSender(event)) {
+    throw new Error('Unauthorized IPC sender');
+  }
+  return getLaunchAtLoginState();
+});
+
+ipcMain.handle('app:set-launch-at-login', async (event, enabled) => {
+  if (!validateIpcSender(event)) {
+    throw new Error('Unauthorized IPC sender');
+  }
+  const state = getLaunchAtLoginState();
+  if (!state.supported) return state;
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: Boolean(enabled),
+      openAsHidden: true,
+      args: [LAUNCH_HIDDEN_ARG],
+    });
+  } catch (err) {
+    return { ...getLaunchAtLoginState(), error: err?.message || String(err) };
+  }
+  return getLaunchAtLoginState();
 });

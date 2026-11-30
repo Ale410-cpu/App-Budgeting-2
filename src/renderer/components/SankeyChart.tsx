@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { formatNumber } from '../utils/italianNumber';
 
 type TransactionKind = 'expense' | 'income';
 
@@ -673,7 +674,7 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({ transactions, budgetCa
                 🏠 Necessità (Target: 50%)
               </span>
               <span style={{ fontSize: '0.82rem', color: 'var(--chart-4)', fontWeight: 700 }}>
-                {needsPct.toFixed(1)}%
+                {formatNumber(needsPct, 1)}%
               </span>
             </div>
             <div style={{ height: '6px', borderRadius: '3px', background: 'var(--overlay-medium)', marginTop: '8px', overflow: 'hidden' }}>
@@ -684,7 +685,7 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({ transactions, budgetCa
                 {formatEuro(needsVal)}
               </strong>
               <span style={{ fontSize: '0.72rem', color: needsPct <= 50 ? 'var(--success)' : 'var(--warning)', fontWeight: 600 }}>
-                {needsPct <= 50 ? `✓ In target (-${(50 - needsPct).toFixed(1)}%)` : `+${(needsPct - 50).toFixed(1)}% eccedenza`}
+                {needsPct <= 50 ? `✓ In target (-${formatNumber((50 - needsPct), 1)}%)` : `+${formatNumber((needsPct - 50), 1)}% eccedenza`}
               </span>
             </div>
             <div style={{ fontSize: '0.7rem', color: 'var(--muted)', marginTop: '4px' }}>
@@ -699,7 +700,7 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({ transactions, budgetCa
                 🎉 Svago & Desideri (Target: 30%)
               </span>
               <span style={{ fontSize: '0.82rem', color: 'var(--chart-3)', fontWeight: 700 }}>
-                {wantsPct.toFixed(1)}%
+                {formatNumber(wantsPct, 1)}%
               </span>
             </div>
             <div style={{ height: '6px', borderRadius: '3px', background: 'var(--overlay-medium)', marginTop: '8px', overflow: 'hidden' }}>
@@ -710,7 +711,7 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({ transactions, budgetCa
                 {formatEuro(wantsVal)}
               </strong>
               <span style={{ fontSize: '0.72rem', color: wantsPct <= 30 ? 'var(--success)' : 'var(--danger)', fontWeight: 600 }}>
-                {wantsPct <= 30 ? `✓ In target (-${(30 - wantsPct).toFixed(1)}%)` : `+${(wantsPct - 30).toFixed(1)}% eccedenza`}
+                {wantsPct <= 30 ? `✓ In target (-${formatNumber((30 - wantsPct), 1)}%)` : `+${formatNumber((wantsPct - 30), 1)}% eccedenza`}
               </span>
             </div>
             <div style={{ fontSize: '0.7rem', color: 'var(--muted)', marginTop: '4px' }}>
@@ -725,7 +726,7 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({ transactions, budgetCa
                 💰 Risparmio & Investimenti (Target: 20%)
               </span>
               <span style={{ fontSize: '0.82rem', color: 'var(--chart-positive)', fontWeight: 700 }}>
-                {savingsPct.toFixed(1)}%
+                {formatNumber(savingsPct, 1)}%
               </span>
             </div>
             <div style={{ height: '6px', borderRadius: '3px', background: 'var(--overlay-medium)', marginTop: '8px', overflow: 'hidden' }}>
@@ -736,7 +737,7 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({ transactions, budgetCa
                 {formatEuro(totalSavingsVal)}
               </strong>
               <span style={{ fontSize: '0.72rem', color: savingsPct >= 20 ? 'var(--success)' : 'var(--warning)', fontWeight: 600 }}>
-                {savingsPct >= 20 ? `✓ Target superato (+${(savingsPct - 20).toFixed(1)}%)` : `-${(20 - savingsPct).toFixed(1)}% al target`}
+                {savingsPct >= 20 ? `✓ Target superato (+${formatNumber((savingsPct - 20), 1)}%)` : `-${formatNumber((20 - savingsPct), 1)}% al target`}
               </span>
             </div>
             <div style={{ fontSize: '0.7rem', color: 'var(--muted)', marginTop: '4px' }}>
@@ -1544,7 +1545,7 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({ transactions, budgetCa
                     fill="var(--muted)"
                     fontWeight={500}
                   >
-                    {formatEuro(node.value)} ({totalIncome > 0 ? ((node.value / totalIncome) * 100).toFixed(1) : 0}%)
+                    {formatEuro(node.value)} ({totalIncome > 0 ? formatNumber(((node.value / totalIncome) * 100), 1) : 0}%)
                   </tspan>
                 </text>
               </g>
@@ -1578,7 +1579,7 @@ export const SankeyChart: React.FC<SankeyChartProps> = ({ transactions, budgetCa
             </span>
             <strong style={{ color: 'var(--info)' }}>{formatEuro(hoveredLink.value)}</strong>
             <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
-              ({hoveredLink.percent.toFixed(1)}% del totale entrate)
+              ({formatNumber(hoveredLink.percent, 1)}% del totale entrate)
             </span>
           </div>
         )}

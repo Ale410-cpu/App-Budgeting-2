@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { formatNumber } from '../utils/italianNumber';
 
 type Transaction = {
   id: string;
@@ -193,7 +194,7 @@ export const NetWorthHistoryChart: React.FC<NetWorthHistoryChartProps> = ({
                 gap: '2px',
               }}
             >
-              {diffVal >= 0 ? '▲ +' : '▼ '}{formatEuro(diffVal)} ({diffPct >= 0 ? '+' : ''}{diffPct.toFixed(1)}%)
+              {diffVal >= 0 ? '▲ +' : '▼ '}{formatEuro(diffVal)} ({diffPct >= 0 ? '+' : ''}{formatNumber(diffPct, 1)}%)
             </span>
           </div>
         </div>

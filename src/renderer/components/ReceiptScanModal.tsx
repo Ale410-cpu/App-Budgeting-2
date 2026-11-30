@@ -2,6 +2,10 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Camera, ClipboardPaste, Receipt, ScanLine, X } from 'lucide-react';
 import { parseReceiptText, type ReceiptScanResult } from '../utils/receiptParser';
 import { AutocompleteInput } from './AutocompleteInput';
+import { AmountInput } from './AmountInput';
+import { DateInput } from './DateInput';
+import { parseAmountInput } from '../utils/amountInput';
+import { formatNumber } from '../utils/italianNumber';
 
 /** Dati che il modulo consegna ad App.tsx per creare la transazione. */
 export interface ReceiptDraft {
@@ -379,10 +383,10 @@ export const ReceiptScanModal: React.FC<ReceiptScanModalProps> = ({
                 Affidabilità {confidencePercent}%
               </span>
               {scan.subtotal !== null && (
-                <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>Imponibile €{scan.subtotal.toFixed(2)}</span>
+                <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>Imponibile €{formatNumber(scan.subtotal, 2)}</span>
               )}
               {scan.taxAmount !== null && (
-                <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>IVA €{scan.taxAmount.toFixed(2)}</span>
+                <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>IVA €{formatNumber(scan.taxAmount, 2)}</span>
               )}
               {scan.paymentMethod && (
                 <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>Pagamento: {scan.paymentMethod}</span>
@@ -409,22 +413,20 @@ export const ReceiptScanModal: React.FC<ReceiptScanModalProps> = ({
             <div className="form-grid">
               <label className="form-field">
                 <span>Data</span>
-                <input
-                  type="date"
+                <DateInput
                   value={draft.date}
                   onChange={(event) => setDraft((current) => ({ ...current, date: event.target.value }))}
                 />
               </label>
               <label className="form-field">
                 <span>Importo (€)</span>
-                <input
-                  type="number"
+                <AmountInput
                   inputMode="decimal"
                   step="0.01"
-                  min="0"
+                  min={0}
                   value={draft.amount || ''}
                   onChange={(event) =>
-                    setDraft((current) => ({ ...current, amount: Number(event.target.value.replace(',', '.')) || 0 }))
+                    setDraft((current) => ({ ...current, amount: parseAmountInput(event.target.value) }))
                   }
                 />
               </label>
@@ -499,7 +501,7 @@ export const ReceiptScanModal: React.FC<ReceiptScanModalProps> = ({
                             {item.description}
                           </td>
                           <td style={{ padding: '6px 10px', textAlign: 'right', color: 'var(--muted)', whiteSpace: 'nowrap' }}>
-                            €{item.amount.toFixed(2)}
+                            €{formatNumber(item.amount, 2)}
                           </td>
                         </tr>
                       ))}

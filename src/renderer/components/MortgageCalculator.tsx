@@ -1,5 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { AmortizationType, simulateMortgage } from '../utils/financeSim';
+import { AmountInput } from './AmountInput';
+import { parseAmountInput } from '../utils/amountInput';
+import { formatNumber } from '../utils/italianNumber';
 
 interface MortgageCalculatorProps {
   formatEuro: (val: number) => string;
@@ -83,17 +86,16 @@ export const MortgageCalculator: React.FC<MortgageCalculatorProps> = ({ formatEu
           <h4 style={{ margin: '4px 0 0' }}>Rata, piano di ammortamento e costo reale del credito</h4>
         </div>
         <div style={{ fontSize: '0.72rem', color: 'var(--muted)', background: 'var(--overlay-subtle)', padding: '6px 12px', borderRadius: '10px', border: '1px solid var(--border)' }}>
-          Tasso TAEG effettivo: {annualRate.toFixed(2)}% annuo
+          Tasso TAEG effettivo: {formatNumber(annualRate, 2)}% annuo
         </div>
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '16px', marginBottom: '22px' }}>
         <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
           <span style={{ fontSize: '0.75rem', color: 'var(--muted)', fontWeight: 600 }}>Importo del Mutuo (€)</span>
-          <input
-            type="number"
+          <AmountInput
             value={principal}
-            onChange={(e) => setPrincipal(Math.max(0, parseFloat(e.target.value) || 0))}
+            onChange={(e) => setPrincipal(Math.max(0, parseAmountInput(e.target.value)))}
             style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--input-bg)', color: 'var(--text)', fontWeight: 600 }}
           />
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -131,13 +133,12 @@ export const MortgageCalculator: React.FC<MortgageCalculatorProps> = ({ formatEu
         <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between' }}>
             <span style={{ fontSize: '0.75rem', color: 'var(--muted)', fontWeight: 600 }}>Tasso di Interesse</span>
-            <strong style={{ fontSize: '0.75rem', color: 'var(--success)' }}>{annualRate.toFixed(2)}%</strong>
+            <strong style={{ fontSize: '0.75rem', color: 'var(--success)' }}>{formatNumber(annualRate, 2)}%</strong>
           </div>
-          <input
-            type="number"
+          <AmountInput
             step="0.05"
             value={annualRate}
-            onChange={(e) => setAnnualRate(Math.max(0, parseFloat(e.target.value) || 0))}
+            onChange={(e) => setAnnualRate(Math.max(0, parseAmountInput(e.target.value)))}
             style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--input-bg)', color: 'var(--text)', fontWeight: 600 }}
           />
           <span style={{ fontSize: '0.68rem', color: 'var(--muted)' }}>TAN applicato alla banca.</span>
@@ -162,23 +163,21 @@ export const MortgageCalculator: React.FC<MortgageCalculatorProps> = ({ formatEu
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
           <span style={{ fontSize: '0.75rem', color: 'var(--muted)', fontWeight: 600 }}>Spese Iniziali (€)</span>
-          <input
-            type="number"
+          <AmountInput
             value={initialCosts}
-            onChange={(e) => setInitialCosts(Math.max(0, parseFloat(e.target.value) || 0))}
+            onChange={(e) => setInitialCosts(Math.max(0, parseAmountInput(e.target.value)))}
             style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--input-bg)', color: 'var(--text)', fontWeight: 600 }}
           />
           <span style={{ fontSize: '0.68rem', color: 'var(--muted)' }}>
-            Notarile, valutazione, imposte… ({principal > 0 ? ((initialCosts / principal) * 100).toFixed(1) : '0'}% del mutuo).
+            Notarile, valutazione, imposte… ({principal > 0 ? formatNumber(((initialCosts / principal) * 100), 1) : '0'}% del mutuo).
           </span>
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
           <span style={{ fontSize: '0.75rem', color: 'var(--muted)', fontWeight: 600 }}>Versamento Extra Mensile (€)</span>
-          <input
-            type="number"
+          <AmountInput
             value={extraPayment}
-            onChange={(e) => setExtraPayment(Math.max(0, parseFloat(e.target.value) || 0))}
+            onChange={(e) => setExtraPayment(Math.max(0, parseAmountInput(e.target.value)))}
             style={{ padding: '8px 12px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--input-bg)', color: 'var(--text)', fontWeight: 600 }}
           />
           <span style={{ fontSize: '0.68rem', color: 'var(--muted)' }}>Accelerazione dell'estinzione del debito.</span>
@@ -205,7 +204,7 @@ export const MortgageCalculator: React.FC<MortgageCalculatorProps> = ({ formatEu
           <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--warning)', marginTop: '4px' }}>
             {formatEuro(simulation.totalInterest)}
           </div>
-          <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>{simulation.interestPercent.toFixed(0)}% di quanto rimborsi</span>
+          <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>{formatNumber(simulation.interestPercent, 0)}% di quanto rimborsi</span>
         </div>
 
         <div style={{ padding: '16px', borderRadius: '14px', background: 'var(--panel-card-bg)', border: '1px solid var(--border)', borderLeft: '4px solid var(--danger)' }}>
@@ -240,12 +239,11 @@ export const MortgageCalculator: React.FC<MortgageCalculatorProps> = ({ formatEu
           </strong>
           <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--muted)', lineHeight: 1.45 }}>
             Con una rata mensile sostenibile di <strong style={{ color: 'var(--accent)' }}>{formatEuro(monthlyBudget)}</strong> puoi ottenere
-            un mutuo fino a <strong style={{ color: 'var(--success)' }}>{formatEuro(maxAffordableLoan)}</strong> su {years} anni al {annualRate.toFixed(2)}%.
+            un mutuo fino a <strong style={{ color: 'var(--success)' }}>{formatEuro(maxAffordableLoan)}</strong> su {years} anni al {formatNumber(annualRate, 2)}%.
           </p>
-          <input
-            type="number"
+          <AmountInput
             value={monthlyBudget}
-            onChange={(e) => setMonthlyBudget(Math.max(0, parseFloat(e.target.value) || 0))}
+            onChange={(e) => setMonthlyBudget(Math.max(0, parseAmountInput(e.target.value)))}
             style={{ marginTop: '10px', padding: '7px 10px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--input-bg)', color: 'var(--text)', fontWeight: 600, width: '100%' }}
           />
           <span style={{ fontSize: '0.68rem', color: 'var(--muted)' }}>Rata massima che riesci a sostenere ogni mese.</span>

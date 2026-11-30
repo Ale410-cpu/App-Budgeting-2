@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { DateInput } from './DateInput';
 
 type TransactionKind = 'expense' | 'income';
 
@@ -265,8 +266,7 @@ export const ReimbursementSchedulePanel: React.FC<ReimbursementSchedulePanelProp
                     </div>
                   </td>
                   <td>
-                    <input
-                      type="date"
+                    <DateInput
                       value={item.tx.reimbursementDueDate || ''}
                       onChange={(e) => onUpdateDueDate(item.tx.id, e.target.value)}
                       title="Imposta o modifica la data entro cui concordato il rimborso"

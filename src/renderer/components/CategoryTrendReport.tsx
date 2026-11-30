@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { formatNumber } from '../utils/italianNumber';
 
 type TransactionKind = 'expense' | 'income';
 
@@ -361,7 +362,7 @@ export const MonthlyTrendChart: React.FC<MonthlyTrendChartProps> = ({
                       textAnchor="middle"
                       fontFamily="var(--font-mono)"
                     >
-                      {m.momDiffVal > 0 ? `↑ +${m.momDiffPct.toFixed(0)}%` : m.momDiffVal < 0 ? `↓ ${m.momDiffPct.toFixed(0)}%` : '0%'}
+                      {m.momDiffVal > 0 ? `↑ +${formatNumber(m.momDiffPct, 0)}%` : m.momDiffVal < 0 ? `↓ ${formatNumber(m.momDiffPct, 0)}%` : '0%'}
                     </text>
                   </g>
                 ) : (
@@ -635,7 +636,7 @@ export const CategoryTrendReport: React.FC<CategoryTrendReportProps> = ({
                   color: trendData.latestMonth.momDiffVal > 0 ? 'var(--danger)' : trendData.latestMonth.momDiffVal < 0 ? 'var(--success)' : 'var(--text)',
                 }}
               >
-                {trendData.latestMonth.momDiffVal > 0 ? `+${trendData.latestMonth.momDiffPct.toFixed(1)}%` : `${trendData.latestMonth.momDiffPct.toFixed(1)}%`}
+                {trendData.latestMonth.momDiffVal > 0 ? `+${formatNumber(trendData.latestMonth.momDiffPct, 1)}%` : `${formatNumber(trendData.latestMonth.momDiffPct, 1)}%`}
               </span>
               <span style={{ fontSize: '0.78rem', color: 'var(--muted)', fontWeight: 600 }}>
                 ({trendData.latestMonth.momDiffVal >= 0 ? `+${formatEuro(trendData.latestMonth.momDiffVal)}` : formatEuro(trendData.latestMonth.momDiffVal)})
@@ -729,7 +730,7 @@ export const CategoryTrendReport: React.FC<CategoryTrendReportProps> = ({
                               color: isUp ? 'var(--danger)' : isDown ? 'var(--success)' : 'var(--muted)',
                             }}
                           >
-                            {isUp ? `+${m.momDiffPct.toFixed(1)}%` : `${m.momDiffPct.toFixed(1)}%`}
+                            {isUp ? `+${formatNumber(m.momDiffPct, 1)}%` : `${formatNumber(m.momDiffPct, 1)}%`}
                           </span>
                         )}
                       </td>
@@ -815,7 +816,7 @@ export const CategoryTrendReport: React.FC<CategoryTrendReportProps> = ({
                         +{formatEuro(item.diffVal)}
                       </span>
                       <span style={{ fontSize: '0.72rem', color: 'var(--danger)', fontWeight: 700, display: 'block' }}>
-                        +{item.diffPct.toFixed(1)}%
+                        +{formatNumber(item.diffPct, 1)}%
                       </span>
                     </div>
                   </div>
@@ -865,7 +866,7 @@ export const CategoryTrendReport: React.FC<CategoryTrendReportProps> = ({
                         {formatEuro(item.diffVal)}
                       </span>
                       <span style={{ fontSize: '0.72rem', color: 'var(--success)', fontWeight: 700, display: 'block' }}>
-                        {item.diffPct.toFixed(1)}%
+                        {formatNumber(item.diffPct, 1)}%
                       </span>
                     </div>
                   </div>
