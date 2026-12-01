@@ -150,6 +150,8 @@ const IOS_CSP = [
  * dal parser HTML e il problema sparisce.
  */
 function buildIosWebBundle() {
+  log('\n▸ Test dei calcoli (saldi, mutuo, cashback)…');
+  run('npm test');
   log('\n▸ Build del renderer per iOS (single-file)…');
   run('npx vite build --config vite.config.ios.ts');
 

@@ -9,6 +9,11 @@ import { SimulationsPage } from './components/SimulationsPage';
 import { ReimbursementSchedulePanel } from './components/ReimbursementSchedulePanel';
 import { CategoryTrendReport, MonthlyTrendChart, useMonthlyTrend } from './components/CategoryTrendReport';
 import { CashbackManager, type CashbackRule, type NewAssetPayload } from './components/CashbackManager';
+import { cashbackSettlement, estimateCashbackCredit, isTransferCategory } from './utils/cashback';
+import { computeAccountBalances, liquidityAt, reconciliationAdjustment } from './utils/accountBalances';
+import { buildTransferPair, createTransferId, expandWithTransferLegs, findTransferLegs, transferDescription, TRANSFER_CATEGORY, TRANSFER_SUBCATEGORY } from './utils/transfers';
+import { unmatchedDueDates } from './utils/pendingMovements';
+import { runDataHealthChecks, issuesToNotify, type HealthIssue } from './utils/dataHealth';
 import { UpdateModal } from './components/UpdateModal';
 import { ImportDataModal } from './components/ImportDataModal';
 import { ReceiptScanModal, type ReceiptDraft } from './components/ReceiptScanModal';
@@ -23,6 +28,7 @@ import {
   checkTransactionReminder,
   checkAndTriggerReimbursementAlerts,
   sendReimbursementReceivedNotification,
+  sendAppNotification,
   type AppNotification,
   type ReimbursementAlertItem,
 } from './utils/notificationService';
@@ -143,6 +149,8 @@ type Transaction = {
   needsReimbursement?: boolean;
   reimbursementDueDate?: string;
   reimbursesTransactionId?: string;
+  /** Giroconto: le due righe (uscita e entrata) condividono questo id. */
+  transferId?: string;
 };
 
 type TransactionDraft = {
@@ -158,6 +166,9 @@ type TransactionDraft = {
   reimbursementDueDate: string;
   isReimbursement: boolean;
   reimbursesTransactionId: string;
+  /** Giroconto: `account` è il conto di partenza, `transferToAccount` quello di arrivo. */
+  isTransfer: boolean;
+  transferToAccount: string;
 };
 
 type ReimbursementStatus = 'pending' | 'partial' | 'reimbursed';
@@ -379,6 +390,10 @@ const MORTGAGE_STORAGE_KEY = 'budget-ledger-mortgages-v1';
 const SUBSCRIPTION_STORAGE_KEY = 'budget-ledger-subscriptions-v1';
 const ACCOUNT_INITIAL_CAPITALS_STORAGE_KEY = 'budget-ledger-account-initial-capitals-v1';
 const ACCOUNTS_STORAGE_KEY = 'budget-ledger-accounts-v1';
+const DATA_HEALTH_IGNORED_KEY = 'budget-data-health-ignored-v1';
+const DATA_HEALTH_NOTIFIED_KEY = 'budget-data-health-notified-v1';
+const DATA_HEALTH_NOTIFY_KEY = 'budget-data-health-notify-v1';
+const DATA_HEALTH_LAST_RUN_KEY = 'budget-data-health-last-run-v1';
 const HIDE_NUMBERS_STORAGE_KEY = 'budget-ledger-hide-numbers-v1';
 const CASHBACK_RULES_STORAGE_KEY = 'budget-ledger-cashback-rules-v1';
 
@@ -730,6 +745,21 @@ function getDueDatesForMortgage(m: Mortgage, todayStr: string): string[] {
     .slice(0, 12);
 }
 
+/** Movimento scaduto da registrare a mano: date da inserire e data fino a cui considerarlo gestito. */
+type ManualPostEntry = { dates: string[]; advanceTo: string };
+
+type PendingMovement = {
+  key: string;
+  source: 'recurring' | 'pac' | 'mortgage' | 'cashback';
+  sourceId: string;
+  name: string;
+  account: string;
+  kind: 'expense' | 'income';
+  dates: string[];
+  total: number;
+  advanceTo: string;
+};
+
 function createEmptyMortgageDraft() {
   return {
     name: '',
@@ -997,13 +1027,7 @@ function formatLongDate(dateValue: string) {
   return longDateFormat.format(date);
 }
 
-export function isTransferCategory(category?: string, subcategory?: string): boolean {
-  if (!category && !subcategory) return false;
-  const cat = (category || '').trim().toLowerCase();
-  const sub = (subcategory || '').trim().toLowerCase();
-  const keywords = ['trasferimento', 'trasferimenti', 'giroconto', 'giroconti', 'transfer', 'transfers'];
-  return keywords.some((kw) => cat.includes(kw) || sub.includes(kw));
-}
+export { isTransferCategory };
 
 function formatKindLabel(kind: TransactionKind, category?: string, subcategory?: string) {
   if (isTransferCategory(category, subcategory)) {
@@ -1060,6 +1084,8 @@ function defaultDraft(): TransactionDraft {
     reimbursementDueDate: '',
     isReimbursement: false,
     reimbursesTransactionId: '',
+    isTransfer: false,
+    transferToAccount: '',
   };
 }
 
@@ -1717,9 +1743,15 @@ function TransactionEditor({
             <DateInput value={draft.date} onChange={(event) => onChange('date', event.target.value)} required />
           </label>
           <label className="form-field">
-            <span>Esercente</span>
-            <input value={draft.merchant} onChange={(event) => onChange('merchant', event.target.value)} placeholder="Nome esercente" required />
+            <span>{draft.isTransfer ? 'Descrizione' : 'Esercente'}</span>
+            <input
+              value={draft.merchant}
+              onChange={(event) => onChange('merchant', event.target.value)}
+              placeholder={draft.isTransfer ? 'Facoltativa (es. Fondo emergenza)' : 'Nome esercente'}
+              required={!draft.isTransfer}
+            />
           </label>
+          {!draft.isTransfer && (<>
           <label className="form-field">
             <span>Categoria</span>
             <AutocompleteInput
@@ -1746,8 +1778,9 @@ function TransactionEditor({
               </span>
             ) : null}
           </label>
+          </>)}
           <label className="form-field">
-            <span>Conto</span>
+            <span>{draft.isTransfer ? 'Da conto' : 'Conto'}</span>
             {!isCustomAccount ? (
               <select
                 value={accountOptions.includes(draft.account) ? draft.account : (draft.account ? '__CUSTOM__' : '')}
@@ -1817,6 +1850,24 @@ function TransactionEditor({
               </div>
             )}
           </label>
+          {draft.isTransfer && (
+            <label className="form-field">
+              <span>A conto</span>
+              <select value={draft.transferToAccount} onChange={(event) => onChange('transferToAccount', event.target.value)} required>
+                <option value="" disabled>-- Conto di arrivo --</option>
+                {accountOptions
+                  .filter((option) => option.trim().toLowerCase() !== draft.account.trim().toLowerCase())
+                  .map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                {draft.transferToAccount && !accountOptions.includes(draft.transferToAccount) ? (
+                  <option value={draft.transferToAccount}>{draft.transferToAccount}</option>
+                ) : null}
+              </select>
+            </label>
+          )}
           <label className="form-field">
             <span>Importo</span>
             <AmountInput inputMode="decimal" step="0.01" value={draft.amount} onChange={(event) => onChange('amount', event.target.value)} placeholder="0,00" required />
@@ -1824,8 +1875,24 @@ function TransactionEditor({
           <label className="form-field">
             <span>Tipo</span>
             <select
-              value={draft.kind}
+              value={draft.isTransfer ? 'transfer' : draft.kind}
               onChange={(event) => {
+                if (event.target.value === 'transfer') {
+                  onChange('isTransfer', true);
+                  onChange('kind', 'expense');
+                  onChange('needsReimbursement', false);
+                  onChange('isReimbursement', false);
+                  onChange('reimbursesTransactionId', '');
+                  onChange('category', 'Trasferimenti');
+                  onChange('subcategory', 'Giroconto');
+                  return;
+                }
+                if (draft.isTransfer) {
+                  onChange('isTransfer', false);
+                  onChange('transferToAccount', '');
+                  onChange('category', '');
+                  onChange('subcategory', '');
+                }
                 const nextKind = event.target.value as TransactionKind;
                 onChange('kind', nextKind);
                 if (nextKind === 'income') {
@@ -1838,12 +1905,33 @@ function TransactionEditor({
             >
               <option value="expense">Uscita</option>
               <option value="income">Entrata</option>
+              <option value="transfer">Giroconto tra conti</option>
             </select>
           </label>
         </div>
 
+        {draft.isTransfer && (
+          <div
+            style={{
+              padding: '10px 14px',
+              borderRadius: '12px',
+              background: 'var(--info-soft)',
+              border: '1px solid var(--info-border)',
+              marginBottom: '14px',
+              fontSize: '0.78rem',
+              color: 'var(--muted)',
+              lineHeight: 1.4,
+            }}
+          >
+            <strong style={{ display: 'block', color: 'var(--text)', fontSize: '0.84rem' }}>🔄 Giroconto</strong>
+            Registra un'uscita su <strong>{draft.account || 'conto di partenza'}</strong> e un'entrata su{' '}
+            <strong>{draft.transferToAccount || 'conto di arrivo'}</strong>, collegate tra loro: se ne modifichi o elimini una, cambia anche l'altra.
+            Non conta come spesa né come entrata nei report e nel cashback.
+          </div>
+        )}
+
         {/* Banner Informativo Trasferimento Patrimoniale */}
-        {isTransferCategory(draft.category, draft.subcategory) && (
+        {!draft.isTransfer && isTransferCategory(draft.category, draft.subcategory) && (
           <div
             style={{
               padding: '10px 14px',
@@ -1871,7 +1959,7 @@ function TransactionEditor({
         )}
 
         {/* Sezione Gestione Rimborsi */}
-        {draft.kind === 'expense' && (
+        {draft.kind === 'expense' && !draft.isTransfer && (
           <div
             style={{
               padding: '12px 14px',
@@ -2908,6 +2996,8 @@ function App() {
   const [filterCategory, setFilterCategory] = useState('');
   const [filterSubcategory, setFilterSubcategory] = useState('');
   const [filterAccount, setFilterAccount] = useState('');
+  // Filtro per id (usato dal Controllo dati per mostrare le transazioni coinvolte)
+  const [filterTransactionIds, setFilterTransactionIds] = useState<string[] | null>(null);
   const [filterKind, setFilterKind] = useState('');
   const [filterMinAmount, setFilterMinAmount] = useState('');
   const [filterMaxAmount, setFilterMaxAmount] = useState('');
@@ -4169,7 +4259,9 @@ function App() {
   }, [isStorageInitialized, dataSignature]);
 
   // Automatic posting of recurring transactions and PACs on startup and sync
-  const executeAutoPostSync = useCallback((customToday?: string): boolean => {
+  // Con `manual` vengono registrati solo i movimenti indicati (chiave "tipo:id"),
+  // anche se per quella voce l'inserimento automatico è spento.
+  const executeAutoPostSync = useCallback((customToday?: string, manual?: Map<string, ManualPostEntry>): boolean => {
     const todayStr = customToday || getTodayIso();
     const newTransactionsToPost: Transaction[] = [];
     const newAssetTransactionsToPost: AssetTransaction[] = [];
@@ -4181,10 +4273,11 @@ function App() {
 
     // 1. Process Recurring Transactions
     const updatedRecurringTransactions = recurringTransactions.map((tx) => {
-      if (!tx.isActive || !tx.autoPost) return tx;
+      const manualEntry = manual?.get(`recurring:${tx.id}`);
+      if (manual ? !manualEntry : !tx.isActive || !tx.autoPost) return tx;
 
-      const dueDates = getDueDatesForRecurring(tx, todayStr);
-      if (dueDates.length === 0) return tx;
+      const dueDates = manualEntry ? manualEntry.dates : getDueDatesForRecurring(tx, todayStr);
+      if (dueDates.length === 0 && !manualEntry) return tx;
 
       dueDates.forEach((dueDate) => {
         const newTx: Transaction = {
@@ -4195,14 +4288,14 @@ function App() {
           category: tx.category,
           subcategory: tx.subcategory,
           account: tx.account,
-          amount: tx.amount,
+          amount: tx.kind === 'expense' ? -Math.abs(tx.amount) : Math.abs(tx.amount),
           kind: tx.kind,
           note: tx.note ? `${tx.note} (Inserita automaticamente)` : 'Inserita automaticamente da ricorrenza',
         };
         newTransactionsToPost.push(newTx);
       });
 
-      const latestDueDate = dueDates[dueDates.length - 1];
+      const latestDueDate = manualEntry ? manualEntry.advanceTo : dueDates[dueDates.length - 1];
       recurringUpdated = true;
       return {
         ...tx,
@@ -4212,10 +4305,11 @@ function App() {
 
     // 2. Process PACs (Piani di Accumulo)
     const updatedPianiAccumulo = pianiAccumulo.map((pac) => {
-      if (!pac.isActive || pac.autoPost === false) return pac;
+      const manualEntry = manual?.get(`pac:${pac.id}`);
+      if (manual ? !manualEntry : !pac.isActive || pac.autoPost === false) return pac;
 
-      const dueDates = getDueDatesForPAC(pac, todayStr);
-      if (dueDates.length === 0) return pac;
+      const dueDates = manualEntry ? manualEntry.dates : getDueDatesForPAC(pac, todayStr);
+      if (dueDates.length === 0 && !manualEntry) return pac;
 
       const targetAsset = assets.find((a) => a.id === pac.assetId);
       const defaultAccount = pac.account || (targetAsset ? targetAsset.institution : '') || 'Conto principale';
@@ -4230,7 +4324,7 @@ function App() {
           category: pac.category || 'Investimenti',
           subcategory: pac.subcategory || 'PAC',
           account: defaultAccount,
-          amount: pac.amount,
+          amount: -Math.abs(pac.amount),
           kind: 'expense',
           note: `Versamento automatico PAC (${pac.name}) su ${targetAsset ? targetAsset.name : 'Asset'}`,
         };
@@ -4254,7 +4348,7 @@ function App() {
         }
       });
 
-      const latestDueDate = dueDates[dueDates.length - 1];
+      const latestDueDate = manualEntry ? manualEntry.advanceTo : dueDates[dueDates.length - 1];
       pacUpdated = true;
       return {
         ...pac,
@@ -4264,15 +4358,18 @@ function App() {
 
     // 3. Process Mortgages (rate mensili mutuo, con eventuali rinegoziazioni)
     const updatedMortgages = mortgages.map((m) => {
-      if (!m.isActive) return m;
+      const manualEntry = manual?.get(`mortgage:${m.id}`);
+      if (!m.isActive || (manual && !manualEntry)) return m;
 
       const sim = simulateMortgageTimeline(mortgageToTimelineInput(m));
       const paidOff = sim.payoffDate !== null && sim.payoffDate <= todayStr;
 
       let dueRows: typeof sim.rows = [];
-      if (m.autoPost !== false) {
+      if (manualEntry || m.autoPost !== false) {
         const startRef = m.lastPostedDate || m.startDate;
-        dueRows = sim.rows.filter((r) => r.date > startRef && r.date <= todayStr).slice(0, 12);
+        dueRows = manualEntry
+          ? sim.rows.filter((r) => manualEntry.dates.includes(r.date))
+          : sim.rows.filter((r) => r.date > startRef && r.date <= todayStr).slice(0, 12);
 
         dueRows.forEach((row) => {
           const newTx: Transaction = {
@@ -4283,7 +4380,7 @@ function App() {
             category: m.category,
             subcategory: m.subcategory,
             account: m.account,
-            amount: row.payment,
+            amount: -Math.abs(row.payment),
             kind: 'expense',
             note: `Rata mutuo ${m.name} del ${formatDisplayDate(row.date)} — quota capitale ${formatEuro(row.principal)}, interessi ${formatEuro(row.interest)}${m.bank ? ` (${m.bank})` : ''}`,
           };
@@ -4293,33 +4390,42 @@ function App() {
 
       mortgageInstallmentsCount += dueRows.length;
       if (paidOff) mortgagesPaidOff += 1;
+      if (!manualEntry && dueRows.length === 0 && !paidOff) return m;
 
       return {
         ...m,
-        lastPostedDate: dueRows.length > 0 ? dueRows[dueRows.length - 1].date : m.lastPostedDate,
+        lastPostedDate: manualEntry
+          ? manualEntry.advanceTo
+          : dueRows.length > 0 ? dueRows[dueRows.length - 1].date : m.lastPostedDate,
         isActive: !paidOff,
       };
     });
 
-    if (mortgageInstallmentsCount > 0 || mortgagesPaidOff > 0) {
+    if (mortgageInstallmentsCount > 0 || mortgagesPaidOff > 0 || (manual && mortgages.some((m) => manual.has(`mortgage:${m.id}`)))) {
       mortgageUpdated = true;
     }
 
-    if (newTransactionsToPost.length > 0 || newAssetTransactionsToPost.length > 0 || mortgageUpdated) {
+    if (newTransactionsToPost.length > 0 || newAssetTransactionsToPost.length > 0 || mortgageUpdated || recurringUpdated || pacUpdated) {
       if (newTransactionsToPost.length > 0) {
         setTransactions((prev) => [...newTransactionsToPost, ...prev]);
       }
       if (newAssetTransactionsToPost.length > 0) {
         setAssetTransactions((prev) => [...prev, ...newAssetTransactionsToPost]);
       }
+      // Aggiornamenti per singola voce: due esecuzioni ravvicinate (automatica e
+      // manuale) toccano voci diverse e non devono sovrascriversi a vicenda.
+      const mergeChanged = <T extends { id: string }>(original: T[], updated: T[]) => {
+        const changed = new Map(updated.filter((item, i) => item !== original[i]).map((item) => [item.id, item]));
+        return (prev: T[]) => prev.map((item) => changed.get(item.id) ?? item);
+      };
       if (recurringUpdated) {
-        setRecurringTransactions(updatedRecurringTransactions);
+        setRecurringTransactions(mergeChanged(recurringTransactions, updatedRecurringTransactions));
       }
       if (pacUpdated) {
-        setPianiAccumulo(updatedPianiAccumulo);
+        setPianiAccumulo(mergeChanged(pianiAccumulo, updatedPianiAccumulo));
       }
       if (mortgageUpdated) {
-        setMortgages(updatedMortgages);
+        setMortgages(mergeChanged(mortgages, updatedMortgages));
       }
       const recCount = newTransactionsToPost.filter((t) => !t.merchant.startsWith('PAC:') && !t.merchant.startsWith('Rata Mutuo:')).length;
       const pacCount = newTransactionsToPost.filter((t) => t.merchant.startsWith('PAC:')).length;
@@ -4327,16 +4433,140 @@ function App() {
       if (recCount > 0) msgParts.push(`${recCount} transazioni ricorrenti`);
       if (pacCount > 0) msgParts.push(`${pacCount} rate PAC`);
       if (mortgageInstallmentsCount > 0) msgParts.push(`${mortgageInstallmentsCount} rate mutuo`);
-      let syncMsg = 'Sincronizzazione completata';
-      if (msgParts.length > 0) syncMsg += `: inserite automaticamente ${msgParts.join(' e ')}`;
+      let syncMsg = manual ? 'Movimenti registrati' : 'Sincronizzazione completata';
+      if (msgParts.length > 0) syncMsg += manual ? `: ${msgParts.join(' e ')}` : `: inserite automaticamente ${msgParts.join(' e ')}`;
       if (mortgagesPaidOff > 0) {
         syncMsg += `${msgParts.length > 0 ? '.' : ':'} ${mortgagesPaidOff} mutuo${mortgagesPaidOff > 1 ? 'i' : ''} estinto${mortgagesPaidOff > 1 ? 'i' : ''}`;
       }
-      setStatusMessage(`${syncMsg}.`);
+      if (!manual || newTransactionsToPost.length > 0) setStatusMessage(`${syncMsg}.`);
       return true;
     }
     return false;
   }, [recurringTransactions, pianiAccumulo, mortgages, assets]);
+
+  // Movimenti scaduti con inserimento automatico spento (e cashback da accreditare):
+  // vengono proposti in dashboard per registrarli con un clic.
+  const { pendingMovements, alreadyRecordedManual } = useMemo(() => {
+    const todayStr = getTodayIso();
+    const today = new Date();
+    const pending: PendingMovement[] = [];
+    const alreadyRecorded = new Map<string, ManualPostEntry>();
+
+    const collect = (
+      base: Omit<PendingMovement, 'dates' | 'total' | 'advanceTo'>,
+      dueDates: string[],
+      amountFor: (date: string) => number
+    ) => {
+      if (dueDates.length === 0) return;
+      const advanceTo = dueDates[dueDates.length - 1];
+      const dates = dueDates.filter(
+        (date) => unmatchedDueDates([date], transactions, { account: base.account, amount: amountFor(date), kind: base.kind }).length > 0
+      );
+      if (dates.length === 0) {
+        // Già inserite a mano: basta segnarle come gestite.
+        alreadyRecorded.set(base.key, { dates: [], advanceTo });
+        return;
+      }
+      pending.push({ ...base, dates, advanceTo, total: dates.reduce((sum, d) => sum + Math.abs(amountFor(d)), 0) });
+    };
+
+    recurringTransactions.forEach((tx) => {
+      if (!tx.isActive || tx.autoPost) return;
+      collect(
+        { key: `recurring:${tx.id}`, source: 'recurring', sourceId: tx.id, name: tx.merchant, account: tx.account, kind: tx.kind },
+        getDueDatesForRecurring(tx, todayStr),
+        () => tx.amount
+      );
+    });
+
+    pianiAccumulo.forEach((pac) => {
+      if (!pac.isActive || pac.autoPost !== false) return;
+      const targetAsset = assets.find((a) => a.id === pac.assetId);
+      const account = pac.account || (targetAsset ? targetAsset.institution : '') || 'Conto principale';
+      collect(
+        { key: `pac:${pac.id}`, source: 'pac', sourceId: pac.id, name: `PAC: ${pac.name}`, account, kind: 'expense' },
+        getDueDatesForPAC(pac, todayStr),
+        () => pac.amount
+      );
+    });
+
+    mortgages.forEach((m) => {
+      if (!m.isActive || m.autoPost !== false) return;
+      const rows = simulateMortgageTimeline(mortgageToTimelineInput(m)).rows;
+      const paymentByDate = new Map(rows.map((r) => [r.date, r.payment]));
+      collect(
+        { key: `mortgage:${m.id}`, source: 'mortgage', sourceId: m.id, name: `Rata Mutuo: ${m.name}`, account: m.account, kind: 'expense' },
+        getDueDatesForMortgage(m, todayStr),
+        (date) => paymentByDate.get(date) || 0
+      );
+    });
+
+    cashbackRules.forEach((rule) => {
+      const settlement = cashbackSettlement(rule, transactions, today);
+      if (!settlement.isDue || settlement.accrual.accrued <= 0) return;
+      pending.push({
+        key: `cashback:${rule.id}`,
+        source: 'cashback',
+        sourceId: rule.id,
+        name: `${rule.destination === 'asset' ? 'Saveback' : 'Cashback'}: ${rule.name}`,
+        account: rule.account,
+        kind: 'income',
+        dates: [settlement.dueDate],
+        total: settlement.accrual.accrued,
+        advanceTo: settlement.dueDate,
+      });
+    });
+
+    pending.sort((a, b) => a.dates[0].localeCompare(b.dates[0]));
+    return { pendingMovements: pending, alreadyRecordedManual: alreadyRecorded };
+  }, [recurringTransactions, pianiAccumulo, mortgages, cashbackRules, assets, transactions]);
+
+  // Le scadenze già inserite a mano vengono segnate come gestite, senza creare transazioni.
+  useEffect(() => {
+    if (!isStorageInitialized || alreadyRecordedManual.size === 0) return;
+    executeAutoPostSync(undefined, alreadyRecordedManual);
+  }, [isStorageInitialized, alreadyRecordedManual, executeAutoPostSync]);
+
+  const handleRegisterPending = (items: PendingMovement[]) => {
+    const manual = new Map<string, ManualPostEntry>();
+    items.forEach((item) => {
+      if (item.source === 'cashback') {
+        const rule = cashbackRules.find((r) => r.id === item.sourceId);
+        if (!rule) return;
+        const settlement = cashbackSettlement(rule, transactions, new Date());
+        handleExecuteCashback(rule, settlement.accrual.accrued, settlement.accrual.qualifyingSpent);
+        return;
+      }
+      manual.set(item.key, { dates: item.dates, advanceTo: item.advanceTo });
+    });
+    if (manual.size > 0) executeAutoPostSync(undefined, manual);
+    if (items.length > 1) {
+      setStatusMessage(`Registrati ${items.reduce((n, i) => n + i.dates.length, 0)} movimenti scaduti.`);
+    }
+  };
+
+  const handleSkipPending = (item: PendingMovement) => {
+    if (item.source === 'cashback') {
+      setCashbackRules((prev) => prev.map((r) => (r.id === item.sourceId ? { ...r, lastInvestedDate: getTodayIso() } : r)));
+    } else if (item.source === 'recurring') {
+      setRecurringTransactions((prev) => prev.map((t) => (t.id === item.sourceId ? { ...t, lastPostedDate: item.advanceTo } : t)));
+    } else if (item.source === 'pac') {
+      setPianiAccumulo((prev) => prev.map((p) => (p.id === item.sourceId ? { ...p, lastPostedDate: item.advanceTo } : p)));
+    } else {
+      setMortgages((prev) => prev.map((m) => (m.id === item.sourceId ? { ...m, lastPostedDate: item.advanceTo } : m)));
+    }
+    setStatusMessage(`"${item.name}" segnato come gestito senza registrare movimenti.`);
+  };
+
+  // Le uscite si salvano con importo negativo. Alcune funzioni (inserimenti automatici
+  // di ricorrenti, PAC, mutui, saveback) le salvavano positive: i saldi non cambiano
+  // (usano il valore assoluto), ma liste e totali le mostravano come entrate.
+  useEffect(() => {
+    if (!transactions.some((tx) => tx.kind === 'expense' && tx.amount > 0)) return;
+    setTransactions((prev) =>
+      prev.map((tx) => (tx.kind === 'expense' && tx.amount > 0 ? { ...tx, amount: -tx.amount } : tx))
+    );
+  }, [transactions]);
 
   // Automatic posting on startup
   useEffect(() => {
@@ -4634,11 +4864,14 @@ function App() {
       filterAccount ||
       filterKind ||
       filterReimbursement ||
+      filterTransactionIds ||
       !isNaN(minVal) ||
       !isNaN(maxVal) ||
       query
     ) {
+      const idSet = filterTransactionIds ? new Set(filterTransactionIds) : null;
       result = result.filter((tx) => {
+        if (idSet && !idSet.has(tx.id)) return false;
         if (filterStartDate && tx.date < filterStartDate) return false;
         if (filterEndDate && tx.date > filterEndDate) return false;
         if (filterCategory && tx.category.toLowerCase() !== filterCategory.toLowerCase()) return false;
@@ -4740,6 +4973,7 @@ function App() {
     filterAccount,
     filterKind,
     filterReimbursement,
+    filterTransactionIds,
     filterMinAmount,
     filterMaxAmount,
     sortBy,
@@ -4942,45 +5176,195 @@ function App() {
 
   // Account balances always cover the whole account history: from the opening date
   // to the latest transaction entered, regardless of the report period selected.
-  const reportAccountsBalances = useMemo(() => {
-    return uniqueAccounts.map((accountName) => {
-      const initialAllocated = accountInitialCapitals[accountName] || 0;
+  const reportAccountsBalances = useMemo(
+    () =>
+      computeAccountBalances({
+        accountNames: uniqueAccounts,
+        initialCapitals: accountInitialCapitals,
+        transactions,
+        assets,
+        assetTransactions,
+        tickerPrices: tickerData,
+        openingDate,
+      }),
+    [uniqueAccounts, transactions, accountInitialCapitals, assets, assetTransactions, tickerData, openingDate]
+  );
 
-      const activeTxs = transactions.filter((tx) => tx.account === accountName && tx.date >= openingDate);
-      const totalIncomes = activeTxs
-        .filter((tx) => tx.kind === 'income')
-        .reduce((sum, tx) => sum + tx.amount, 0);
-      const totalExpenses = activeTxs
-        .filter((tx) => tx.kind === 'expense')
-        .reduce((sum, tx) => sum + Math.abs(tx.amount), 0);
+  // Riconciliazione: confronto tra il saldo reale indicato dall'utente e la liquidità calcolata a oggi.
+  const [reconcileTarget, setReconcileTarget] = useState<string | null>(null);
+  const [reconcileRealBalance, setReconcileRealBalance] = useState('');
 
-      const liquidity = initialAllocated + totalIncomes - totalExpenses;
+  const liquidityTodayFor = useCallback(
+    (accountName: string) =>
+      liquidityAt({
+        accountName,
+        initialCapital: accountInitialCapitals[accountName] || 0,
+        transactions,
+        openingDate,
+        date: getTodayIso(),
+      }),
+    [accountInitialCapitals, transactions, openingDate]
+  );
 
-      const assetsValue = assets
-        .filter((asset) => asset.institution.trim().toLowerCase() === accountName.trim().toLowerCase())
-        .reduce((sum, asset) => {
-          const txs = assetTransactions.filter((tx) => tx.assetId === asset.id);
-          const currentQty = txs.length === 0 ? asset.quantity : txs.reduce((s, tx) => {
-            return tx.kind === 'buy' ? s + tx.quantity : s - tx.quantity;
-          }, 0);
-          const tData = asset.ticker ? tickerData[asset.ticker.toUpperCase()] : null;
-          const price = tData && typeof tData.price === 'number' ? tData.price : asset.unitValue;
-          return sum + currentQty * price;
-        }, 0);
-
-      const totalBalance = liquidity + assetsValue;
-
-      return {
-        name: accountName,
-        initialCapital: initialAllocated, // Must exactly correspond to what is written in settings
-        rangeIncomes: totalIncomes,
-        rangeExpenses: totalExpenses,
-        liquidity,
-        assetsValue,
-        totalBalance,
+  const handleConfirmReconciliation = (accountName: string) => {
+    const real = parseAmountInputStrict(reconcileRealBalance);
+    if (real === null) {
+      setStatusMessage('Inserisci il saldo reale del conto (anche negativo, es. -120,50).');
+      return;
+    }
+    const todayStr = getTodayIso();
+    const adjustment = reconciliationAdjustment(liquidityTodayFor(accountName), real);
+    if (adjustment.kind) {
+      const adjustmentTx: Transaction = {
+        id: createTransactionId(),
+        createdAt: Date.now(),
+        date: todayStr,
+        merchant: 'Rettifica saldo',
+        category: 'Rettifiche',
+        subcategory: 'Riconciliazione saldo',
+        account: accountName,
+        amount: adjustment.kind === 'income' ? adjustment.amount : -adjustment.amount,
+        kind: adjustment.kind,
+        note: `Allineamento al saldo reale di ${formatEuro(real)} del ${formatDisplayDate(todayStr)}`,
       };
+      upsertTransaction(adjustmentTx);
+    }
+    setAccounts((prev) =>
+      prev.map((account) =>
+        accountKey(account.name) === accountKey(accountName)
+          ? { ...account, lastReconciledDate: todayStr, lastReconciledBalance: real }
+          : account
+      )
+    );
+    setReconcileTarget(null);
+    setReconcileRealBalance('');
+    setStatusMessage(
+      adjustment.kind
+        ? `Saldo di "${accountName}" riconciliato: registrata una rettifica di ${formatSignedEuro(adjustment.difference)}.`
+        : `Saldo di "${accountName}" confermato: coincide con quello reale.`
+    );
+  };
+
+  // === Controllo dati ===
+  const [ignoredHealthIssues, setIgnoredHealthIssues] = useState<string[]>(() =>
+    loadStoredValue<string[]>(DATA_HEALTH_IGNORED_KEY, [])
+  );
+  const [dataHealthNotify, setDataHealthNotify] = useState<boolean>(() =>
+    loadStoredValue<boolean>(DATA_HEALTH_NOTIFY_KEY, true)
+  );
+  const [showIgnoredHealthIssues, setShowIgnoredHealthIssues] = useState(false);
+  const [dataHealthLastRun, setDataHealthLastRun] = useState<number | null>(() =>
+    loadStoredValue<number | null>(DATA_HEALTH_LAST_RUN_KEY, null)
+  );
+  const [healthTick, setHealthTick] = useState(0);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(DATA_HEALTH_IGNORED_KEY, JSON.stringify(ignoredHealthIssues));
+      window.localStorage.setItem(DATA_HEALTH_NOTIFY_KEY, JSON.stringify(dataHealthNotify));
+    } catch {}
+  }, [ignoredHealthIssues, dataHealthNotify]);
+
+  const healthIssues = useMemo<HealthIssue[]>(() => {
+    const todayStr = getTodayIso();
+    const accountMeta = new Map(accounts.map((a) => [accountKey(a.name), a]));
+    return runDataHealthChecks({
+      openingDate,
+      transactions,
+      assets,
+      assetTransactions,
+      mortgages: mortgages
+        .filter((m) => m.isActive)
+        .map((m) => {
+          const startRef = m.lastPostedDate || m.startDate;
+          const unpostedDates = simulateMortgageTimeline(mortgageToTimelineInput(m))
+            .rows.filter((r) => r.date > startRef && r.date <= todayStr)
+            .map((r) => r.date);
+          return { id: m.id, name: m.name, unpostedDates };
+        }),
+      accounts: reportAccountsBalances.map((b) => {
+        const meta = accountMeta.get(accountKey(b.name));
+        return { name: b.name, liquidity: b.liquidity, type: meta?.type, archived: meta?.archived };
+      }),
+      formatEuro,
     });
-  }, [uniqueAccounts, transactions, accountInitialCapitals, assets, assetTransactions, tickerData, openingDate]);
+    // healthTick forza il ricalcolo una volta al giorno (cambia la data di oggi)
+  }, [openingDate, transactions, assets, assetTransactions, mortgages, reportAccountsBalances, accounts, healthTick]);
+
+  const ignoredHealthSet = useMemo(() => new Set(ignoredHealthIssues), [ignoredHealthIssues]);
+  const activeHealthIssues = useMemo(() => healthIssues.filter((i) => !ignoredHealthSet.has(i.id)), [healthIssues, ignoredHealthSet]);
+  const ignoredHealthIssueList = useMemo(() => healthIssues.filter((i) => ignoredHealthSet.has(i.id)), [healthIssues, ignoredHealthSet]);
+
+  // Controllo all'apertura e poi una volta al giorno: notifica solo le segnalazioni nuove.
+  const healthIssuesRef = useRef(healthIssues);
+  healthIssuesRef.current = healthIssues;
+  const runScheduledHealthCheck = useCallback(async () => {
+    const now = Date.now();
+    setDataHealthLastRun(now);
+    try { window.localStorage.setItem(DATA_HEALTH_LAST_RUN_KEY, JSON.stringify(now)); } catch {}
+    if (!dataHealthNotify) return;
+    const notified = new Set(loadStoredValue<string[]>(DATA_HEALTH_NOTIFIED_KEY, []));
+    const fresh = issuesToNotify(healthIssuesRef.current, ignoredHealthSet, notified);
+    if (fresh.length === 0) return;
+    const body =
+      fresh.length === 1
+        ? fresh[0].title
+        : `${fresh[0].title} e altre ${fresh.length - 1}. Apri Impostazioni → Controllo dati.`;
+    await sendAppNotification({
+      title: fresh.length === 1 ? 'Controllo dati: 1 cosa da verificare' : `Controllo dati: ${fresh.length} cose da verificare`,
+      body,
+      category: 'system',
+      tag: 'data-health',
+    });
+    // Teniamo solo gli id ancora presenti, così l'elenco non cresce all'infinito.
+    const stillPresent = new Set(healthIssuesRef.current.map((i) => i.id));
+    const next = [...notified].filter((id) => stillPresent.has(id)).concat(fresh.map((i) => i.id));
+    try { window.localStorage.setItem(DATA_HEALTH_NOTIFIED_KEY, JSON.stringify(next)); } catch {}
+  }, [dataHealthNotify, ignoredHealthSet]);
+
+  const runScheduledHealthCheckRef = useRef(runScheduledHealthCheck);
+  runScheduledHealthCheckRef.current = runScheduledHealthCheck;
+  useEffect(() => {
+    if (!isStorageInitialized) return;
+    // piccolo ritardo: lascia finire l'inserimento automatico di rate e ricorrenti
+    const first = window.setTimeout(() => void runScheduledHealthCheckRef.current(), 5000);
+    const daily = window.setInterval(() => {
+      setHealthTick((t) => t + 1);
+      window.setTimeout(() => void runScheduledHealthCheckRef.current(), 1000);
+    }, 24 * 60 * 60 * 1000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(daily);
+    };
+  }, [isStorageInitialized]);
+
+  const openHealthIssue = (issue: HealthIssue) => {
+    const link = issue.link;
+    if (link.type === 'transactions' || link.type === 'account') {
+      setFilterStartDate('');
+      setFilterEndDate('');
+      setActiveDatePreset('all');
+      setFilterCategory('');
+      setFilterSubcategory('');
+      setFilterKind('');
+      setFilterReimbursement('');
+      setFilterMinAmount('');
+      setFilterMaxAmount('');
+      setFilterAmountPreset('all');
+      setSearchQuery('');
+      setFilterAccount(link.type === 'account' ? link.name : '');
+      setFilterTransactionIds(link.type === 'transactions' ? link.ids : null);
+      setActiveSection('transazioni');
+      window.setTimeout(() => {
+        document.querySelector('.transactions-layout .large-panel')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      }, 80);
+    } else if (link.type === 'assets') {
+      setActiveSection('patrimonio');
+    } else {
+      setRecurringViewMode('mortgages');
+      setActiveSection('ricorrenti');
+    }
+  };
 
   const expenseTotal = expenseTransactions.reduce((sum, transaction) => sum + Math.abs(transaction.amount), 0);
   const incomeTotal = incomeTransactions.reduce((sum, transaction) => sum + transaction.amount, 0);
@@ -5213,22 +5597,14 @@ function App() {
           const targetAsset = assets.find((a) => a.id === cb.assetId);
           const diffDays = Math.ceil((eventDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 
+          // Il cashback del mese si basa sulle spese del mese precedente; per i mesi
+          // futuri si usa la media degli ultimi mesi. Niente stima se non c'è storico.
           const isCurrentMonth = m === currentMonth && y === currentYear;
-          let estAmount = cb.monthlyCap && cb.monthlyCap > 0 ? cb.monthlyCap : 15;
-          if (isCurrentMonth) {
-            const matchingTxs = transactions.filter((tx) => {
-              return (
-                tx.kind === 'expense' &&
-                tx.date.startsWith(currentMonthStr) &&
-                !isTransferCategory(tx.category, tx.subcategory) &&
-                tx.account?.trim().toLowerCase() === cb.account.trim().toLowerCase()
-              );
-            });
-            const spent = matchingTxs.reduce((sum, tx) => sum + Math.abs(tx.amount), 0);
-            const accrued = (spent * cb.percentage) / 100;
-            if (accrued > 0) {
-              estAmount = cb.monthlyCap && cb.monthlyCap > 0 ? Math.min(accrued, cb.monthlyCap) : accrued;
-            }
+          const executedThisMonth = Boolean(cb.lastInvestedDate && cb.lastInvestedDate.startsWith(currentMonthStr));
+          const estAmount = estimateCashbackCredit(cb, transactions, dateStr.slice(0, 7), today);
+          if ((isCurrentMonth && executedThisMonth) || estAmount <= 0) {
+            mRunner.setMonth(mRunner.getMonth() + 1);
+            continue;
           }
 
           movements.push({
@@ -6923,6 +7299,11 @@ function App() {
 
   const handleExecuteCashback = (rule: CashbackRule, amount: number, qualifyingSpent: number) => {
     const todayStr = getTodayIso();
+    const currentRule = cashbackRules.find((r) => r.id === rule.id) || rule;
+    if (currentRule.lastInvestedDate && currentRule.lastInvestedDate.slice(0, 7) === todayStr.slice(0, 7)) {
+      setStatusMessage(`Il cashback "${rule.name}" è già stato registrato questo mese (${formatDisplayDate(currentRule.lastInvestedDate)}).`);
+      return;
+    }
     const targetAsset = rule.destination === 'asset' && rule.assetId ? assets.find((a) => a.id === rule.assetId) : undefined;
 
     if (rule.destination === 'asset') {
@@ -7016,6 +7397,25 @@ function App() {
     setEditorMode('edit');
     setEditingTransactionId(transaction.id);
     const isReimb = Boolean(transaction.reimbursesTransactionId);
+    const legs = findTransferLegs(transactions, transaction.id);
+    if (legs.out && legs.in) {
+      setDraft({
+        ...defaultDraft(),
+        date: legs.out.date,
+        merchant: transferDescription(legs.out),
+        category: TRANSFER_CATEGORY,
+        subcategory: TRANSFER_SUBCATEGORY,
+        account: legs.out.account,
+        amount: formatAmountInput(Math.abs(legs.out.amount)),
+        kind: 'expense',
+        note: legs.out.note,
+        isTransfer: true,
+        transferToAccount: legs.in.account,
+      });
+      setActiveSection('transazioni');
+      setStatusMessage(`Modifica aperta per il giroconto ${legs.out.account} → ${legs.in.account}.`);
+      return;
+    }
     setDraft({
       date: transaction.date,
       merchant: transaction.merchant,
@@ -7029,6 +7429,8 @@ function App() {
       reimbursementDueDate: transaction.reimbursementDueDate || '',
       isReimbursement: isReimb,
       reimbursesTransactionId: transaction.reimbursesTransactionId || '',
+      isTransfer: false,
+      transferToAccount: '',
     });
     setActiveSection('transazioni');
     setStatusMessage(`Modifica aperta per ${transaction.merchant}.`);
@@ -7055,6 +7457,8 @@ function App() {
       reimbursementDueDate: '',
       isReimbursement: true,
       reimbursesTransactionId: expense.id,
+      isTransfer: false,
+      transferToAccount: '',
     });
     setActiveSection('transazioni');
     setStatusMessage(`Modulo pronto per registrare il rimborso di "${expense.merchant}".`);
@@ -7102,7 +7506,9 @@ function App() {
     askConfirmation({
       title: 'Elimina transazione',
       subtitle: targetTransaction.merchant,
-      message: `Sei sicuro di voler eliminare la transazione "${targetTransaction.merchant}"? L'operazione rimuoverà il movimento dal registro e ricalcolerà i totali.`,
+      message: targetTransaction.transferId
+        ? `Eliminare il giroconto "${targetTransaction.merchant}"? Verranno rimosse entrambe le righe (uscita ed entrata) sui due conti.`
+        : `Sei sicuro di voler eliminare la transazione "${targetTransaction.merchant}"? L'operazione rimuoverà il movimento dal registro e ricalcolerà i totali.`,
       itemDetails: [
         { label: 'Esercente', value: targetTransaction.merchant },
         { label: 'Importo', value: formatEuro(targetTransaction.amount) },
@@ -7111,8 +7517,9 @@ function App() {
       ],
       confirmLabel: 'Elimina transazione',
       onConfirm: () => {
-        setTransactions((currentTransactions) => currentTransactions.filter((transaction) => transaction.id !== targetTransaction.id));
-        setTransactionOrder((currentOrder) => currentOrder.filter((id) => id !== targetTransaction.id));
+        const idsToDelete = expandWithTransferLegs(transactions, [targetTransaction.id]);
+        setTransactions((currentTransactions) => currentTransactions.filter((transaction) => !idsToDelete.includes(transaction.id)));
+        setTransactionOrder((currentOrder) => currentOrder.filter((id) => !idsToDelete.includes(id)));
         resetEditor();
         setStatusMessage(`Transazione eliminata: ${targetTransaction.merchant}. (salvato automaticamente)`);
       },
@@ -7125,7 +7532,9 @@ function App() {
     askConfirmation({
       title: 'Elimina transazione',
       subtitle: merchant,
-      message: `Sei sicuro di voler eliminare la transazione "${merchant}"? L'operazione rimuoverà il movimento dal registro.`,
+      message: targetTransaction?.transferId
+        ? `Eliminare il giroconto "${merchant}"? Verranno rimosse entrambe le righe (uscita ed entrata) sui due conti.`
+        : `Sei sicuro di voler eliminare la transazione "${merchant}"? L'operazione rimuoverà il movimento dal registro.`,
       itemDetails: targetTransaction ? [
         { label: 'Esercente', value: targetTransaction.merchant },
         { label: 'Importo', value: formatEuro(targetTransaction.amount) },
@@ -7134,9 +7543,10 @@ function App() {
       ] : undefined,
       confirmLabel: 'Elimina transazione',
       onConfirm: () => {
-        setTransactions((currentTransactions) => currentTransactions.filter((transaction) => transaction.id !== id));
-        setTransactionOrder((currentOrder) => currentOrder.filter((itemId) => itemId !== id));
-        if (editingTransactionId === id) {
+        const idsToDelete = expandWithTransferLegs(transactions, [id]);
+        setTransactions((currentTransactions) => currentTransactions.filter((transaction) => !idsToDelete.includes(transaction.id)));
+        setTransactionOrder((currentOrder) => currentOrder.filter((itemId) => !idsToDelete.includes(itemId)));
+        if (editingTransactionId && idsToDelete.includes(editingTransactionId)) {
           resetEditor();
         }
         setStatusMessage(`Transazione eliminata: ${merchant}. (salvato automaticamente)`);
@@ -7152,11 +7562,13 @@ function App() {
 
     const count = selectedTransactionIds.length;
     const sum = selectedTransactions.reduce((acc, t) => acc + t.amount, 0);
+    const idsToDelete = expandWithTransferLegs(transactions, selectedTransactionIds);
+    const linkedExtra = idsToDelete.length - count;
 
     askConfirmation({
       title: 'Elimina transazioni selezionate',
       subtitle: `${count} movimenti selezionati`,
-      message: `Sei sicuro di voler eliminare definitivamente le ${count} transazioni selezionate? Questa operazione non può essere annullata.`,
+      message: `Sei sicuro di voler eliminare definitivamente le ${count} transazioni selezionate?${linkedExtra > 0 ? ` Verranno eliminate anche ${linkedExtra} righe gemelle dei giroconti selezionati.` : ''} Questa operazione non può essere annullata.`,
       itemDetails: [
         { label: 'Movimenti selezionati', value: `${count}` },
         { label: 'Saldo totale elementi', value: formatEuro(sum) },
@@ -7164,10 +7576,10 @@ function App() {
       confirmLabel: `Elimina ${count} transazioni`,
       onConfirm: () => {
         setTransactions((currentTransactions) =>
-          currentTransactions.filter((transaction) => !selectedTransactionIds.includes(transaction.id))
+          currentTransactions.filter((transaction) => !idsToDelete.includes(transaction.id))
         );
         setTransactionOrder((currentOrder) =>
-          currentOrder.filter((id) => !selectedTransactionIds.includes(id))
+          currentOrder.filter((id) => !idsToDelete.includes(id))
         );
         clearTransactionSelection();
         setStatusMessage(`Eliminate con successo ${count} transazioni. (salvato automaticamente)`);
@@ -7278,8 +7690,61 @@ function App() {
     [upsertTransaction]
   );
 
+  const handleSubmitTransfer = () => {
+    const amountValue = parseAmountInput(draft.amount);
+    const fromAccount = draft.account.trim();
+    const toAccount = draft.transferToAccount.trim();
+    if (!fromAccount || !toAccount) {
+      setStatusMessage('Scegli il conto di partenza e quello di arrivo del giroconto.');
+      return;
+    }
+    if (accountKey(fromAccount) === accountKey(toAccount)) {
+      setStatusMessage('Il conto di partenza e quello di arrivo devono essere diversi.');
+      return;
+    }
+    if (!Number.isFinite(amountValue) || amountValue <= 0) {
+      setStatusMessage('Inserisci un importo valido maggiore di zero.');
+      return;
+    }
+
+    // In modifica si riusano gli id esistenti: se la riga modificata era una transazione
+    // normale diventa l'uscita del giroconto, e la sua gemella viene creata ora.
+    const legs = editingTransaction ? findTransferLegs(transactions, editingTransaction.id) : {};
+    const transferId = editingTransaction?.transferId || createTransferId();
+    const outId = legs.out?.id || editingTransaction?.id || createTransactionId();
+    const inId = legs.in?.id || createTransactionId();
+    const [outLeg, inLeg] = buildTransferPair({
+      transferId,
+      outId,
+      inId,
+      createdAt: legs.out?.createdAt ?? editingTransaction?.createdAt ?? Date.now(),
+      date: draft.date,
+      fromAccount,
+      toAccount,
+      amount: amountValue,
+      description: draft.merchant,
+      note: draft.note,
+    });
+    const legIds = new Set([outId, inId]);
+    setTransactions((current) =>
+      [outLeg, inLeg, ...current.filter((tx) => !legIds.has(tx.id))].sort((a, b) => b.createdAt - a.createdAt)
+    );
+    setTransactionOrder((current) => [...[outId, inId].filter((id) => !current.includes(id)), ...current]);
+    setStatusMessage(
+      `${editorMode === 'edit' ? 'Giroconto aggiornato' : 'Giroconto registrato'}: ${formatEuro(amountValue)} da ${fromAccount} a ${toAccount}. (salvato automaticamente)`
+    );
+    setEditorMode('create');
+    setEditingTransactionId(null);
+    setDraft(defaultDraft());
+  };
+
   const handleSubmitTransaction = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+
+    if (draft.isTransfer) {
+      handleSubmitTransfer();
+      return;
+    }
 
     const amountValue = parseAmountInput(draft.amount);
 
@@ -7318,6 +7783,15 @@ function App() {
     };
 
     upsertTransaction(nextTransaction);
+
+    // Un giroconto trasformato in uscita/entrata normale perde la riga gemella.
+    if (editingTransaction?.transferId) {
+      const siblingIds = transactions
+        .filter((tx) => tx.transferId === editingTransaction.transferId && tx.id !== editingTransaction.id)
+        .map((tx) => tx.id);
+      setTransactions((current) => current.filter((tx) => !siblingIds.includes(tx.id)));
+      setTransactionOrder((current) => current.filter((id) => !siblingIds.includes(id)));
+    }
 
     if (nextTransaction.reimbursesTransactionId) {
       setTransactions((currentTransactions) =>
@@ -9880,8 +10354,66 @@ function App() {
     resetAssetEditor();
   };
 
+  const renderPendingMovements = () => {
+    if (pendingMovements.length === 0) return null;
+    const count = pendingMovements.reduce((n, item) => n + item.dates.length, 0);
+    return (
+      <section
+        className="panel"
+        style={{ marginBottom: '18px', border: '1px solid var(--warning-border)', background: 'var(--warning-soft)', display: 'flex', flexDirection: 'column', gap: '10px' }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+          <div>
+            <strong style={{ fontSize: '0.95rem', color: 'var(--text)' }}>
+              ⏰ {count === 1 ? "C'è 1 movimento scaduto da registrare" : `Ci sono ${count} movimenti scaduti da registrare`}
+            </strong>
+            <p style={{ margin: '2px 0 0 0', fontSize: '0.75rem', color: 'var(--muted)' }}>
+              Ricorrenti, PAC e rate con inserimento automatico spento, e cashback maturati sulle spese del mese scorso.
+            </p>
+          </div>
+          <button type="button" className="pill pill-primary" style={{ fontSize: '0.8rem' }} onClick={() => handleRegisterPending(pendingMovements)}>
+            Registra tutti
+          </button>
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+          {pendingMovements.map((item) => (
+            <div
+              key={item.key}
+              style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', padding: '8px 12px', borderRadius: '10px', background: 'var(--panel-card-bg)', border: '1px solid var(--border)' }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <strong style={{ fontSize: '0.84rem' }}>{item.name}</strong>
+                <div style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
+                  {item.account} · {item.dates.length === 1 ? formatDisplayDate(item.dates[0]) : `${item.dates.length} scadenze dal ${formatDisplayDate(item.dates[0])} al ${formatDisplayDate(item.dates[item.dates.length - 1])}`}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '0.86rem', color: item.kind === 'income' ? 'var(--success)' : 'var(--danger)' }}>
+                  {item.kind === 'income' ? '+' : '-'}{formatEuro(item.total)}
+                </strong>
+                <button type="button" className="pill" style={{ fontSize: '0.74rem', padding: '4px 10px' }} onClick={() => handleRegisterPending([item])}>
+                  Registra
+                </button>
+                <button
+                  type="button"
+                  className="pill"
+                  style={{ fontSize: '0.74rem', padding: '4px 10px', color: 'var(--muted)' }}
+                  title="Segna come gestito senza creare transazioni (ad esempio se l'hai già inserito con importo diverso)"
+                  onClick={() => handleSkipPending(item)}
+                >
+                  Salta
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  };
+
   const renderDashboard = () => (
     <>
+      {renderPendingMovements()}
       <section className="hero">
         <div className="hero-rail">
           <div className="hero-rail-item">
@@ -10227,6 +10759,7 @@ function App() {
       filterAccount ||
       filterKind ||
       filterReimbursement ||
+      filterTransactionIds ||
       filterMinAmount ||
       filterMaxAmount ||
       searchQuery.trim()
@@ -10268,6 +10801,7 @@ function App() {
       setFilterAccount('');
       setFilterKind('');
       setFilterReimbursement('');
+      setFilterTransactionIds(null);
       setFilterMinAmount('');
       setFilterMaxAmount('');
       setFilterAmountPreset('all');
@@ -10946,6 +11480,12 @@ function App() {
             {hasActiveFilters && (
               <div style={{ borderTop: '1px solid var(--border)', paddingTop: '10px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <span style={{ fontSize: '0.72rem', color: 'var(--muted)', fontWeight: 600 }}>Filtri attivi:</span>
+                {filterTransactionIds && (
+                  <span className="filter-badge-chip">
+                    Controllo dati: {filterTransactionIds.length} {filterTransactionIds.length === 1 ? 'transazione' : 'transazioni'}
+                    <button type="button" onClick={() => setFilterTransactionIds(null)}>✕</button>
+                  </span>
+                )}
                 {searchQuery && (
                   <span className="filter-badge-chip">
                     Cerca: "{searchQuery}"
@@ -11826,6 +12366,86 @@ function App() {
                         </div>
                       </div>
                     )}
+
+                    {(() => {
+                      const meta = accounts.find((a) => accountKey(a.name) === accountKey(acc.name));
+                      const isOpen = reconcileTarget === acc.name;
+                      const computedToday = liquidityTodayFor(acc.name);
+                      const real = isOpen ? parseAmountInputStrict(reconcileRealBalance) : null;
+                      const preview = real !== null ? reconciliationAdjustment(computedToday, real) : null;
+                      return (
+                        <div style={{ borderTop: '1px solid var(--border)', paddingTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
+                              {meta?.lastReconciledDate
+                                ? `Ultima riconciliazione: ${formatDisplayDate(meta.lastReconciledDate)}${typeof meta.lastReconciledBalance === 'number' ? ` (${formatEuro(meta.lastReconciledBalance)})` : ''}`
+                                : 'Mai riconciliato con il saldo reale'}
+                            </span>
+                            {!isOpen && (
+                              <button
+                                type="button"
+                                className="pill"
+                                style={{ fontSize: '0.74rem', padding: '5px 12px' }}
+                                onClick={() => {
+                                  setReconcileTarget(acc.name);
+                                  setReconcileRealBalance('');
+                                }}
+                              >
+                                Riconcilia saldo
+                              </button>
+                            )}
+                          </div>
+                          {isOpen && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px 12px', borderRadius: '12px', background: 'var(--overlay-subtle)' }}>
+                              <label className="form-field" style={{ margin: 0 }}>
+                                <span>Saldo reale di oggi (come da app della banca)</span>
+                                <AmountInput
+                                  inputMode="decimal"
+                                  value={reconcileRealBalance}
+                                  onChange={(event) => setReconcileRealBalance(event.target.value)}
+                                  placeholder="0,00"
+                                  autoFocus
+                                />
+                              </label>
+                              <div style={{ fontSize: '0.78rem', color: 'var(--muted)', lineHeight: 1.5 }}>
+                                Saldo calcolato dall'app a oggi: <strong style={{ color: 'var(--text)' }}>{formatEuro(computedToday)}</strong>
+                                {computedToday !== acc.liquidity && (
+                                  <> (esclusi movimenti futuri: {formatEuro(acc.liquidity - computedToday)})</>
+                                )}
+                                {preview && (
+                                  <>
+                                    <br />
+                                    {preview.kind ? (
+                                      <>
+                                        Differenza: <strong style={{ color: preview.difference > 0 ? 'var(--success)' : 'var(--danger)' }}>{formatSignedEuro(preview.difference)}</strong>
+                                        {' '}→ verrà registrata un'{preview.kind === 'income' ? 'entrata' : 'uscita'} di rettifica di {formatEuro(preview.amount)} in «Rettifiche».
+                                        Prima di confermare conviene cercare movimenti dimenticati o doppi.
+                                      </>
+                                    ) : (
+                                      <strong style={{ color: 'var(--success)' }}>I saldi coincidono: nessuna rettifica necessaria.</strong>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                                <button type="button" className="pill" style={{ fontSize: '0.74rem' }} onClick={() => setReconcileTarget(null)}>
+                                  Annulla
+                                </button>
+                                <button
+                                  type="button"
+                                  className="pill pill-primary"
+                                  style={{ fontSize: '0.74rem' }}
+                                  disabled={!preview}
+                                  onClick={() => handleConfirmReconciliation(acc.name)}
+                                >
+                                  {preview?.kind ? 'Registra rettifica' : 'Conferma saldo'}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 ))
               )}
@@ -15101,6 +15721,102 @@ function App() {
             </button>
           </div>
         </div>
+      </article>
+
+      <article className="panel large-panel">
+        <div className="panel-header">
+          <div>
+            <p className="panel-title">Controllo dati</p>
+            <h4>
+              {activeHealthIssues.length === 0
+                ? 'Nessun problema trovato nei tuoi dati'
+                : `${activeHealthIssues.length} ${activeHealthIssues.length === 1 ? 'cosa da verificare' : 'cose da verificare'}`}
+            </h4>
+          </div>
+        </div>
+        <p className="import-hint" style={{ marginBottom: '1rem' }}>
+          L'app ricontrolla i dati all'apertura e poi una volta al giorno: transazioni prima della data di apertura,
+          asset con quote negative, possibili doppioni, rate del mutuo non registrate, cashback accreditato due volte
+          nello stesso mese e conti in negativo (carte escluse).
+          {dataHealthLastRun ? ` Ultimo controllo: ${new Date(dataHealthLastRun).toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' })}.` : ''}
+        </p>
+        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem', marginBottom: '14px', cursor: 'pointer' }}>
+          <input type="checkbox" checked={dataHealthNotify} onChange={(e) => setDataHealthNotify(e.target.checked)} />
+          Mandami una notifica quando trova qualcosa di nuovo
+        </label>
+        {activeHealthIssues.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            {activeHealthIssues.map((issue) => (
+              <div
+                key={issue.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  flexWrap: 'wrap',
+                  padding: '10px 12px',
+                  borderRadius: '10px',
+                  border: '1px solid var(--warning-border)',
+                  background: 'var(--panel-card-bg)',
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0, flex: '1 1 260px' }}>
+                  <strong style={{ fontSize: '0.86rem' }}>⚠️ {issue.title}</strong>
+                  <span style={{ fontSize: '0.78rem', color: 'var(--muted)' }}>{issue.detail}</span>
+                </div>
+                <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                  <button type="button" className="pill pill-primary" onClick={() => openHealthIssue(issue)} style={{ padding: '6px 12px', fontSize: '0.8rem' }}>
+                    {issue.link.type === 'transactions'
+                      ? 'Vedi transazioni'
+                      : issue.link.type === 'account'
+                        ? 'Vedi movimenti del conto'
+                        : issue.link.type === 'assets'
+                          ? 'Vai al patrimonio'
+                          : 'Vai ai mutui'}
+                  </button>
+                  <button
+                    type="button"
+                    className="pill"
+                    onClick={() => setIgnoredHealthIssues((prev) => [...prev, issue.id])}
+                    title="Non segnalarlo più (riapparirà se cambiano le transazioni coinvolte)"
+                    style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                  >
+                    Ignora
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        {ignoredHealthIssueList.length > 0 && (
+          <div style={{ marginTop: '12px' }}>
+            <button
+              type="button"
+              onClick={() => setShowIgnoredHealthIssues((v) => !v)}
+              style={{ background: 'none', border: 'none', padding: 0, color: 'var(--muted)', fontSize: '0.8rem', cursor: 'pointer', textDecoration: 'underline' }}
+            >
+              {showIgnoredHealthIssues ? 'Nascondi' : 'Mostra'} {ignoredHealthIssueList.length} {ignoredHealthIssueList.length === 1 ? 'segnalazione ignorata' : 'segnalazioni ignorate'}
+            </button>
+            {showIgnoredHealthIssues && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '8px' }}>
+                {ignoredHealthIssueList.map((issue) => (
+                  <div key={issue.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', fontSize: '0.8rem', color: 'var(--muted)' }}>
+                    <span>{issue.title}</span>
+                    <button
+                      type="button"
+                      className="pill"
+                      onClick={() => setIgnoredHealthIssues((prev) => prev.filter((id) => id !== issue.id))}
+                      style={{ padding: '4px 10px', fontSize: '0.76rem' }}
+                    >
+                      Ripristina
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </article>
 
       <article className="panel large-panel">

@@ -1,0 +1,28 @@
+name: Test
+
+# I test girano quando viene pubblicata una nuova versione (push di un tag v.X.Y.Z)
+# e, a mano, da GitHub → Actions → Test → "Run workflow".
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      # Per i test non serve scaricare Electron
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      # xlsx arriva dal CDN di SheetJS: va permesso esplicitamente
+      - run: npm ci --allow-remote=all
+      - name: Controllo dei tipi
+        run: npm run check
+      - name: Test dei calcoli
+        run: npm test

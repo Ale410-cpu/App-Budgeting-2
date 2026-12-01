@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { AmountInput } from './AmountInput';
 import { parseAmountInput, formatAmountInput } from '../utils/amountInput';
 import { formatNumber } from '../utils/italianNumber';
+import { cashbackSettlement, computeCashbackAccrual, isTransferCategory, nextCashbackDate } from '../utils/cashback';
 
 export type CashbackDestination = 'cash' | 'asset';
 
@@ -66,13 +67,7 @@ interface CashbackManagerProps {
   onExecuteCashback: (rule: CashbackRule, amount: number, qualifyingSpent: number) => void;
 }
 
-export function isTransferCategory(category?: string, subcategory?: string): boolean {
-  if (!category && !subcategory) return false;
-  const cat = (category || '').trim().toLowerCase();
-  const sub = (subcategory || '').trim().toLowerCase();
-  const keywords = ['trasferimento', 'trasferimenti', 'giroconto', 'giroconti', 'transfer', 'transfers'];
-  return keywords.some((kw) => cat.includes(kw) || sub.includes(kw));
-}
+export { isTransferCategory };
 
 export const CashbackManager: React.FC<CashbackManagerProps> = ({
   cashbackRules,
@@ -118,6 +113,7 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
     rule: CashbackRule;
     accruedAmount: number;
     qualifyingSpent: number;
+    accrualMonthLabel: string;
     customAmount: string;
   } | null>(null);
 
@@ -203,46 +199,17 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
   // Calculate live rule statistics
   const ruleStats = useMemo(() => {
     return cashbackRules.map((rule) => {
-      // 1. Qualifying spending this month on rule.account
-      const matchingTxs = transactions.filter((tx) => {
-        if (tx.kind !== 'expense') return false;
-        if (!tx.date.startsWith(currentMonthStr)) return false;
-        if (isTransferCategory(tx.category, tx.subcategory)) return false;
-        if (tx.account?.trim().toLowerCase() !== rule.account.trim().toLowerCase()) return false;
-        return true;
-      });
-
-      const qualifyingSpent = matchingTxs.reduce((sum, tx) => sum + Math.abs(tx.amount), 0);
-      let accrued = (qualifyingSpent * rule.percentage) / 100;
-      let capReached = false;
-      if (rule.monthlyCap && rule.monthlyCap > 0 && accrued >= rule.monthlyCap) {
-        accrued = rule.monthlyCap;
-        capReached = true;
-      }
-
-      // Check if already executed this month
+      const { qualifyingSpent, accrued, capReached, matchingCount } = computeCashbackAccrual(rule, transactions, currentMonthStr);
       const alreadyExecutedThisMonth = Boolean(rule.lastInvestedDate && rule.lastInvestedDate.startsWith(currentMonthStr));
-
-      // Calculate next scheduled investment date
-      const today = new Date();
-      const currentYear = today.getFullYear();
-      const currentMonthIndex = today.getMonth(); // 0-11
-      const currentDay = today.getDate();
-
-      let schedDate = new Date(currentYear, currentMonthIndex, rule.investmentDayOfMonth);
-      if (currentDay > rule.investmentDayOfMonth || alreadyExecutedThisMonth) {
-        schedDate = new Date(currentYear, currentMonthIndex + 1, rule.investmentDayOfMonth);
-      }
-      const schedIso = `${schedDate.getFullYear()}-${String(schedDate.getMonth() + 1).padStart(2, '0')}-${String(schedDate.getDate()).padStart(2, '0')}`;
-      
-      const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-      const startOfSched = new Date(schedDate.getFullYear(), schedDate.getMonth(), schedDate.getDate()).getTime();
-      const daysRemaining = Math.max(0, Math.round((startOfSched - startOfToday) / 86400000));
+      const { iso: schedIso, daysRemaining } = nextCashbackDate(rule.investmentDayOfMonth, new Date(), alreadyExecutedThisMonth);
 
       const targetAsset = assets.find((a) => a.id === rule.assetId);
+      // Accredito di questo mese: calcolato sulle spese del mese precedente.
+      const settlement = cashbackSettlement(rule, transactions, new Date());
 
       return {
         rule,
+        settlement,
         qualifyingSpent,
         accrued,
         capReached,
@@ -250,7 +217,7 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
         schedIso,
         daysRemaining,
         targetAsset,
-        matchingTxsCount: matchingTxs.length,
+        matchingTxsCount: matchingCount,
       };
     });
   }, [cashbackRules, transactions, assets, currentMonthStr]);
@@ -346,7 +313,7 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
         <div className="metric-card" style={{ borderLeftColor: 'var(--success)' }}>
           <p className="metric-label">Cashback Maturato Questo Mese</p>
           <h3 style={{ color: 'var(--success)' }}>{formatEuro(totalAccruedThisMonth)}</h3>
-          <span className="metric-delta">Somma calcolata sulle spese in corso</span>
+          <span className="metric-delta">Sulle spese in corso: verrà accreditato il mese prossimo</span>
         </div>
         <div className="metric-card" style={{ borderLeftColor: 'var(--info)' }}>
           <p className="metric-label">Spese Valide con Cashback</p>
@@ -719,7 +686,9 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
               {ruleStats.map((stat) => {
-                const { rule, qualifyingSpent, accrued, capReached, alreadyExecutedThisMonth, schedIso, daysRemaining, targetAsset } = stat;
+                const { rule, qualifyingSpent, accrued, capReached, alreadyExecutedThisMonth, schedIso, daysRemaining, targetAsset, settlement } = stat;
+                const toCredit = settlement.accrual.accrued;
+                const accrualMonthLabel = new Date(`${settlement.accrualMonth}-15T12:00:00`).toLocaleDateString('it-IT', { month: 'long', year: 'numeric' });
 
                 return (
                   <div
@@ -804,6 +773,9 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
                             Massimale mensile raggiunto
                           </span>
                         )}
+                        <span style={{ fontSize: '0.68rem', color: 'var(--muted)', display: 'block', marginTop: '2px' }}>
+                          verrà accreditato il mese prossimo
+                        </span>
                       </div>
                     </div>
 
@@ -835,11 +807,13 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
                         onClick={() => {
                           setExecutingRule({
                             rule,
-                            accruedAmount: accrued > 0 ? accrued : (rule.monthlyCap || 15),
-                            qualifyingSpent,
-                            customAmount: formatNumber((accrued > 0 ? accrued : (rule.monthlyCap || 15)), 2),
+                            accruedAmount: toCredit,
+                            qualifyingSpent: settlement.accrual.qualifyingSpent,
+                            accrualMonthLabel,
+                            customAmount: toCredit > 0 ? formatNumber(toCredit, 2) : '',
                           });
                         }}
+                        disabled={alreadyExecutedThisMonth}
                         style={{
                           padding: '6px 14px',
                           fontSize: '0.78rem',
@@ -850,13 +824,19 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: '6px',
-                          cursor: 'pointer',
+                          cursor: alreadyExecutedThisMonth ? 'not-allowed' : 'pointer',
+                          opacity: alreadyExecutedThisMonth ? 0.5 : 1,
                         }}
-                        title="Registra immediatamente il cashback maturato come entrata o acquisto di quote"
+                        title={
+                          alreadyExecutedThisMonth
+                            ? 'Già registrato questo mese: il prossimo accredito sarà possibile il mese prossimo'
+                            : `Registra il cashback maturato sulle spese di ${accrualMonthLabel}`
+                        }
                       >
                         <span>⚡</span>
-                        {rule.destination === 'asset' ? 'Investi Saveback Ora' : 'Accredita Cashback Ora'}
-                        {accrued > 0 ? ` (${formatEuro(accrued)})` : ''}
+                        {rule.destination === 'asset' ? 'Investi Saveback' : 'Accredita Cashback'}
+                        {` di ${accrualMonthLabel}`}
+                        {toCredit > 0 ? ` (${formatEuro(toCredit)})` : ''}
                       </button>
 
                       {/* Right: State toggle, edit, delete */}
@@ -969,7 +949,7 @@ export const CashbackManager: React.FC<CashbackManagerProps> = ({
 
             <div style={{ background: 'var(--overlay-subtle)', padding: '14px', borderRadius: '12px', border: '1px solid var(--border)', fontSize: '0.84rem' }}>
               <p style={{ margin: '0 0 8px 0', color: 'var(--muted)' }}>
-                Spese qualificanti del periodo sul conto: <strong>{formatEuro(executingRule.qualifyingSpent)}</strong>
+                Spese qualificanti di {executingRule.accrualMonthLabel} sul conto: <strong>{formatEuro(executingRule.qualifyingSpent)}</strong>
               </p>
               <label className="form-field" style={{ margin: 0 }}>
                 <span>Importo Cashback da Accreditare / Investire (€)</span>

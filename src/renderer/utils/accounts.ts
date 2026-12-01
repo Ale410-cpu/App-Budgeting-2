@@ -18,6 +18,9 @@ export type Account = {
   initialCapital: number;
   archived?: boolean;
   createdAt: number;
+  /** Ultima riconciliazione con il saldo reale (YYYY-MM-DD) e saldo confermato quel giorno. */
+  lastReconciledDate?: string;
+  lastReconciledBalance?: number;
 };
 
 export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
@@ -77,6 +80,15 @@ export function sanitizeAccounts(raw: unknown): Account[] {
       initialCapital: typeof candidate.initialCapital === 'number' && Number.isFinite(candidate.initialCapital) ? candidate.initialCapital : 0,
       archived: Boolean(candidate.archived),
       createdAt: typeof candidate.createdAt === 'number' ? candidate.createdAt : Date.now(),
+      ...(typeof candidate.lastReconciledDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(candidate.lastReconciledDate)
+        ? {
+            lastReconciledDate: candidate.lastReconciledDate,
+            lastReconciledBalance:
+              typeof candidate.lastReconciledBalance === 'number' && Number.isFinite(candidate.lastReconciledBalance)
+                ? candidate.lastReconciledBalance
+                : undefined,
+          }
+        : {}),
     });
   }
   return result;
