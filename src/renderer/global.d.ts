@@ -47,6 +47,12 @@ export interface DataFileInfo {
 /** Channel used to deliver a notification to the operating system. */
 export type NotificationChannel = 'native' | 'applescript' | 'none';
 
+export interface BackupFileInfo {
+  name: string;
+  size: number;
+  modifiedAt: number;
+}
+
 export interface BudgetAppBridge {
   ping(): Promise<{
     ok: boolean;
@@ -85,6 +91,15 @@ export interface BudgetAppBridge {
     error?: string;
   }>;
   openDataFolder(): Promise<boolean>;
+  listBackups?: () => Promise<{
+    success: boolean;
+    folderPath?: string;
+    backups: BackupFileInfo[];
+    error?: string;
+  }>;
+  readBackup?: (name: string) => Promise<{ success: boolean; data?: any; error?: string }>;
+  createBackup?: (data: any, reason?: string) => Promise<{ success: boolean; name?: string; error?: string }>;
+  openBackupFolder?: () => Promise<boolean>;
   getTickerPrice(ticker: string): Promise<any>;
   checkForUpdates(repo?: string): Promise<UpdateCheckResult>;
   downloadAndInstallUpdate(options: {

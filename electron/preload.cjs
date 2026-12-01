@@ -12,6 +12,10 @@ contextBridge.exposeInMainWorld('budgetApp', {
   useICloudDataLocation: (currentData) =>
     ipcRenderer.invoke('app:use-icloud-data-location', currentData),
   openDataFolder: () => ipcRenderer.invoke('app:open-data-folder'),
+  listBackups: () => ipcRenderer.invoke('app:list-backups'),
+  readBackup: (name) => ipcRenderer.invoke('app:read-backup', name),
+  createBackup: (data, reason) => ipcRenderer.invoke('app:create-backup', data, reason),
+  openBackupFolder: () => ipcRenderer.invoke('app:open-backup-folder'),
   getTickerPrice: (ticker) => ipcRenderer.invoke('app:get-ticker-price', ticker),
   checkForUpdates: (repo) => ipcRenderer.invoke('app:check-for-updates', repo),
   downloadAndInstallUpdate: (options) => ipcRenderer.invoke('app:download-and-install-update', options),

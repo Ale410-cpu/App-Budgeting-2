@@ -1241,6 +1241,76 @@ app.on('window-all-closed', () => {
 
 // === IPC HANDLERS ===
 
+// ---------------------------------------------------------------------------
+// Backup automatici
+//
+// Oltre al file dati (che viene sovrascritto a ogni modifica) l'app conserva
+// una copia datata al giorno in ~/Documents/BudgetingMacApp/Backup. Servono a
+// tornare indietro se i dati vengono cancellati o rovinati per errore: il file
+// principale e i suoi mirror ricevono sempre lo stesso contenuto, quindi da
+// soli non proteggono da questo.
+// ---------------------------------------------------------------------------
+const BACKUP_KEEP_COUNT = 30;
+const BACKUP_FILE_PATTERN = /^backup-\d{4}-\d{2}-\d{2}(-[a-z0-9-]+)?\.json$/;
+
+function getBackupDir() {
+  return path.join(getPrimaryDocumentsDir(), 'Backup');
+}
+
+function localDateStamp(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function localTimeStamp(date = new Date()) {
+  return `${String(date.getHours()).padStart(2, '0')}${String(date.getMinutes()).padStart(2, '0')}${String(date.getSeconds()).padStart(2, '0')}`;
+}
+
+/** Un payload senza movimenti né asset non va salvato come backup: ruoterebbe via le copie buone. */
+function payloadHasUserData(payload) {
+  if (!payload || typeof payload !== 'object') return false;
+  const txs = Array.isArray(payload.transactions) ? payload.transactions.length : 0;
+  const assets = Array.isArray(payload.assets) ? payload.assets.length : 0;
+  return txs + assets > 0;
+}
+
+async function pruneBackups(dir) {
+  const files = (await fs.promises.readdir(dir)).filter((name) => BACKUP_FILE_PATTERN.test(name)).sort();
+  const excess = files.length - BACKUP_KEEP_COUNT;
+  for (let i = 0; i < excess; i++) {
+    try { await fs.promises.unlink(path.join(dir, files[i])); } catch {}
+  }
+}
+
+async function writeBackupFile(payload, suffix = '') {
+  const dir = getBackupDir();
+  await fs.promises.mkdir(dir, { recursive: true });
+  const now = new Date();
+  const name = suffix
+    ? `backup-${localDateStamp(now)}-${localTimeStamp(now)}-${suffix}.json`
+    : `backup-${localDateStamp(now)}.json`;
+  const target = path.join(dir, name);
+  const tempPath = path.join(dir, `.${name}.tmp`);
+  await fs.promises.writeFile(tempPath, JSON.stringify({ ...payload, _backupCreatedAt: now.toISOString() }, null, 2), 'utf-8');
+  await fs.promises.rename(tempPath, target);
+  await pruneBackups(dir);
+  return name;
+}
+
+/** Crea il backup del giorno se non esiste ancora. Non solleva mai errori. */
+async function ensureDailyBackup(payload) {
+  try {
+    if (!payloadHasUserData(payload)) return;
+    const dailyPath = path.join(getBackupDir(), `backup-${localDateStamp()}.json`);
+    if (fs.existsSync(dailyPath)) return;
+    await writeBackupFile(payload);
+  } catch (error) {
+    console.error('Backup automatico non riuscito:', error?.message || error);
+  }
+}
+
 ipcMain.handle('app:ping', (event) => {
   if (!validateIpcSender(event)) {
     throw new Error('Unauthorized IPC sender');
@@ -1306,6 +1376,8 @@ ipcMain.handle('app:save-data', async (event, data) => {
     if (serialized.length > 50 * 1024 * 1024) {
       return { success: false, error: 'Payload exceeds maximum allowed size (50MB)' };
     }
+
+    await ensureDailyBackup(payload);
 
     // 1. Write to internal redundancy mirrors FIRST (so primary path always has the newest mtime)
     const primaryDir = getPrimaryDocumentsDir();
@@ -1753,6 +1825,71 @@ ipcMain.handle('app:open-data-folder', async (event) => {
     }
     const dir = getPrimaryDocumentsDir();
     shell.openPath(dir);
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('app:list-backups', async (event) => {
+  if (!validateIpcSender(event)) {
+    throw new Error('Unauthorized IPC sender');
+  }
+  try {
+    const dir = getBackupDir();
+    if (!fs.existsSync(dir)) return { success: true, folderPath: dir, backups: [] };
+    const names = (await fs.promises.readdir(dir)).filter((name) => BACKUP_FILE_PATTERN.test(name));
+    const backups = [];
+    for (const name of names) {
+      try {
+        const stat = await fs.promises.stat(path.join(dir, name));
+        backups.push({ name, size: stat.size, modifiedAt: stat.mtimeMs });
+      } catch {}
+    }
+    backups.sort((a, b) => b.name.localeCompare(a.name));
+    return { success: true, folderPath: dir, backups };
+  } catch (error) {
+    return { success: false, error: error?.message || 'Impossibile leggere i backup', backups: [] };
+  }
+});
+
+ipcMain.handle('app:read-backup', async (event, name) => {
+  if (!validateIpcSender(event)) {
+    throw new Error('Unauthorized IPC sender');
+  }
+  if (typeof name !== 'string' || !BACKUP_FILE_PATTERN.test(name)) {
+    return { success: false, error: 'Nome del backup non valido' };
+  }
+  try {
+    const content = await fs.promises.readFile(path.join(getBackupDir(), name), 'utf-8');
+    return { success: true, data: JSON.parse(content) };
+  } catch (error) {
+    return { success: false, error: error?.message || 'Impossibile leggere il backup' };
+  }
+});
+
+ipcMain.handle('app:create-backup', async (event, data, reason) => {
+  if (!validateIpcSender(event)) {
+    throw new Error('Unauthorized IPC sender');
+  }
+  try {
+    const suffix = String(reason || 'manuale').toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 40) || 'manuale';
+    const payload = stripLegacyGithubTokenFromPayload(data);
+    const name = await writeBackupFile(payload, suffix);
+    return { success: true, name };
+  } catch (error) {
+    return { success: false, error: error?.message || 'Backup non riuscito' };
+  }
+});
+
+ipcMain.handle('app:open-backup-folder', async (event) => {
+  if (!validateIpcSender(event)) {
+    throw new Error('Unauthorized IPC sender');
+  }
+  try {
+    const dir = getBackupDir();
+    await fs.promises.mkdir(dir, { recursive: true });
+    await shell.openPath(dir);
     return true;
   } catch {
     return false;

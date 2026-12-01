@@ -129,6 +129,10 @@ final class BudgetBridge: NSObject, WKScriptMessageHandler, UIDocumentPickerDele
           return call('useICloudDataLocation', { data: data });
         },
         openDataFolder: function () { return call('openDataFolder'); },
+        listBackups: function () { return call('listBackups'); },
+        readBackup: function (name) { return call('readBackup', name); },
+        createBackup: function (data, reason) { return call('createBackup', { data: data, reason: reason || '' }); },
+        openBackupFolder: function () { return call('openBackupFolder'); },
         getTickerPrice: function (ticker) { return call('getTickerPrice', ticker); },
         checkForUpdates: function (repo) {
           return call('checkForUpdates', { repo: repo });
@@ -181,6 +185,14 @@ final class BudgetBridge: NSObject, WKScriptMessageHandler, UIDocumentPickerDele
             chooseSaveDataLocation(args, replyTo: id)
         case "openDataFolder":
             openDataFolder(replyTo: id)
+        case "listBackups":
+            reply(id, value: listBackups())
+        case "readBackup":
+            readBackup(args, replyTo: id)
+        case "createBackup":
+            createBackup(args, replyTo: id)
+        case "openBackupFolder":
+            openBackupFolder(replyTo: id)
         case "getTickerPrice":
             getTickerPrice(args, replyTo: id)
         case "checkForUpdates":
@@ -284,6 +296,8 @@ final class BudgetBridge: NSObject, WKScriptMessageHandler, UIDocumentPickerDele
 
         do {
             let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+
+            ensureDailyBackup(payload)
 
             // Se il contenuto non e' cambiato, non riscrivere: evita che il
             // file condiviso su iCloud Drive venga riscritto di continuo (e
@@ -456,6 +470,139 @@ final class BudgetBridge: NSObject, WKScriptMessageHandler, UIDocumentPickerDele
     /// scegliere i file di iCloud Drive dal picker).
     private static func iCloudDriveRoot() -> URL? {
         FileManager.default.url(forUbiquityContainerIdentifier: nil)
+    }
+
+    // MARK: - Backup automatici
+
+    /// Oltre al file dati (sovrascritto a ogni modifica) l'app conserva una
+    /// copia datata al giorno in `Documents/Backup`, visibile nell'app File.
+    private static let backupKeepCount = 30
+    private static let backupNamePattern = #"^backup-\d{4}-\d{2}-\d{2}(-[a-z0-9-]+)?\.json$"#
+
+    private var backupDirURL: URL {
+        documentsURL.appendingPathComponent("Backup", isDirectory: true)
+    }
+
+    private static func isValidBackupName(_ name: String) -> Bool {
+        name.range(of: backupNamePattern, options: .regularExpression) != nil
+    }
+
+    private static func dateStamp(_ format: String, _ date: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = format
+        return formatter.string(from: date)
+    }
+
+    /// Un payload senza movimenti ne' asset non va salvato: ruoterebbe via le copie buone.
+    private static func payloadHasUserData(_ payload: Any) -> Bool {
+        guard let dictionary = payload as? [String: Any] else { return false }
+        let txs = (dictionary["transactions"] as? [Any])?.count ?? 0
+        let assets = (dictionary["assets"] as? [Any])?.count ?? 0
+        return txs + assets > 0
+    }
+
+    @discardableResult
+    private func writeBackup(_ payload: Any, suffix: String = "") throws -> String {
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: backupDirURL, withIntermediateDirectories: true)
+        let now = Date()
+        let day = BudgetBridge.dateStamp("yyyy-MM-dd", now)
+        let name = suffix.isEmpty
+            ? "backup-\(day).json"
+            : "backup-\(day)-\(BudgetBridge.dateStamp("HHmmss", now))-\(suffix).json"
+
+        var stamped = payload
+        if var dictionary = payload as? [String: Any] {
+            dictionary["_backupCreatedAt"] = ISO8601DateFormatter().string(from: now)
+            stamped = dictionary
+        }
+        let data = try JSONSerialization.data(withJSONObject: stamped, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: backupDirURL.appendingPathComponent(name), options: .atomic)
+        pruneBackups()
+        return name
+    }
+
+    private func pruneBackups() {
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: backupDirURL.path)) ?? [])
+            .filter(BudgetBridge.isValidBackupName)
+            .sorted()
+        let excess = names.count - BudgetBridge.backupKeepCount
+        guard excess > 0 else { return }
+        for name in names.prefix(excess) {
+            try? FileManager.default.removeItem(at: backupDirURL.appendingPathComponent(name))
+        }
+    }
+
+    /// Crea il backup del giorno se non esiste ancora. Non interrompe mai il salvataggio.
+    private func ensureDailyBackup(_ payload: Any) {
+        guard BudgetBridge.payloadHasUserData(payload) else { return }
+        let day = BudgetBridge.dateStamp("yyyy-MM-dd")
+        let dailyURL = backupDirURL.appendingPathComponent("backup-\(day).json")
+        guard !FileManager.default.fileExists(atPath: dailyURL.path) else { return }
+        do {
+            try writeBackup(payload)
+        } catch {
+            NSLog("[Backup] backup automatico non riuscito: %@", error.localizedDescription)
+        }
+    }
+
+    private func listBackups() -> [String: Any] {
+        let fileManager = FileManager.default
+        let names = ((try? fileManager.contentsOfDirectory(atPath: backupDirURL.path)) ?? [])
+            .filter(BudgetBridge.isValidBackupName)
+            .sorted(by: >)
+        let backups: [[String: Any]] = names.map { name in
+            let attributes = try? fileManager.attributesOfItem(atPath: backupDirURL.appendingPathComponent(name).path)
+            let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+            let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            return ["name": name, "size": size, "modifiedAt": modified * 1000]
+        }
+        return ["success": true, "folderPath": backupDirURL.path, "backups": backups]
+    }
+
+    private func readBackup(_ args: Any?, replyTo id: String) {
+        guard let name = args as? String, BudgetBridge.isValidBackupName(name) else {
+            reply(id, value: ["success": false, "error": "Nome del backup non valido"])
+            return
+        }
+        do {
+            let data = try Data(contentsOf: backupDirURL.appendingPathComponent(name))
+            let parsed = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+            reply(id, value: ["success": true, "data": parsed])
+        } catch {
+            reply(id, value: ["success": false, "error": error.localizedDescription])
+        }
+    }
+
+    private func createBackup(_ args: Any?, replyTo id: String) {
+        guard let body = args as? [String: Any], var payload = body["data"] as? [String: Any] else {
+            reply(id, value: ["success": false, "error": "Dati non validi"])
+            return
+        }
+        payload.removeValue(forKey: "githubToken")
+        let rawReason = (body["reason"] as? String ?? "").lowercased()
+        let cleaned = String(rawReason.map { ($0.isLetter && $0.isASCII) || $0.isNumber || $0 == "-" ? $0 : "-" }.prefix(40))
+        let suffix = cleaned.isEmpty ? "manuale" : cleaned
+        guard JSONSerialization.isValidJSONObject(payload) else {
+            reply(id, value: ["success": false, "error": "Dati non serializzabili"])
+            return
+        }
+        do {
+            let name = try writeBackup(payload, suffix: suffix)
+            reply(id, value: ["success": true, "name": name])
+        } catch {
+            reply(id, value: ["success": false, "error": error.localizedDescription])
+        }
+    }
+
+    private func openBackupFolder(replyTo id: String) {
+        try? FileManager.default.createDirectory(at: backupDirURL, withIntermediateDirectories: true)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: false)
+        picker.delegate = self
+        picker.directoryURL = backupDirURL
+        pickerContext = (kind: .browseFolder, replyId: id, fileName: nil)
+        present(picker)
     }
 
     private func openDataFolder(replyTo id: String) {

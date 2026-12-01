@@ -30,8 +30,20 @@ import { computeAssetPerformance } from './utils/assetFinancials';
 import { simulateMortgageTimeline, type AmortizationType } from './utils/financeSim';
 import { saveGeneratedFile } from './utils/fileSave';
 import type { ParsedTransaction } from './utils/smartFileParser';
-import type { DataFileInfo, UpdateCheckResult, UpdateProgress } from './global';
+import type { BackupFileInfo, DataFileInfo, UpdateCheckResult, UpdateProgress } from './global';
 import { formatNumber } from './utils/italianNumber';
+import {
+  type Account,
+  accountKey,
+  createAccountId,
+  applyLegacyInitialCapitals,
+  canonicalNameMap,
+  normalizeAccountField,
+  registerMissingAccounts,
+  replaceAccountField,
+  sanitizeAccounts,
+} from './utils/accounts';
+import { AccountsManager, type AccountUsage, describeAccountUsage, emptyAccountUsage, totalAccountUsage } from './components/AccountsManager';
 
 const LINKED_FILE_INFO_STORAGE_KEY = 'budget_linked_datafile_info_v1';
 const FULL_DATA_SNAPSHOT_STORAGE_KEY = 'budget_full_user_data_snapshot_v1';
@@ -366,6 +378,7 @@ const PAC_STORAGE_KEY = 'budget-ledger-pac-v1';
 const MORTGAGE_STORAGE_KEY = 'budget-ledger-mortgages-v1';
 const SUBSCRIPTION_STORAGE_KEY = 'budget-ledger-subscriptions-v1';
 const ACCOUNT_INITIAL_CAPITALS_STORAGE_KEY = 'budget-ledger-account-initial-capitals-v1';
+const ACCOUNTS_STORAGE_KEY = 'budget-ledger-accounts-v1';
 const HIDE_NUMBERS_STORAGE_KEY = 'budget-ledger-hide-numbers-v1';
 const CASHBACK_RULES_STORAGE_KEY = 'budget-ledger-cashback-rules-v1';
 
@@ -937,6 +950,18 @@ function getDonutSlicePath(
     `A ${innerRadius} ${innerRadius} 0 ${largeArcFlag} 0 ${x1_in} ${y1_in}`,
     'Z',
   ].join(' ');
+}
+
+/** "backup-2026-12-01-153000-prima-del-ripristino.json" -> "01/12/2026 15:30 · prima del ripristino" */
+function describeBackupName(name: string) {
+  const match = name.match(/^backup-(\d{4})-(\d{2})-(\d{2})(?:-(\d{2})(\d{2})\d{2})?(?:-([a-z0-9-]+))?\.json$/);
+  if (!match) return name;
+  const [, y, m, d, hh, mm, reason] = match;
+  let label = `${d}/${m}/${y}`;
+  if (hh && mm) label += ` ${hh}:${mm}`;
+  if (reason) label += ` · ${reason.replace(/-/g, ' ')}`;
+  else label += ' · automatico';
+  return label;
 }
 
 function formatDisplayDate(dateValue: string) {
@@ -2977,7 +3002,22 @@ function App() {
 
   // States for dynamic initial capital and asset transactions ledger
   const [storedOpeningCash, setStoredOpeningCash] = useState<number>(() => loadStoredValue<number>(OPENING_CASH_STORAGE_KEY, 0));
-  const [accountInitialCapitals, setAccountInitialCapitals] = useState<Record<string, number>>(() => loadStoredValue<Record<string, number>>(ACCOUNT_INITIAL_CAPITALS_STORAGE_KEY, {}));
+  // Registro dei conti: unica fonte di verita' per nomi, tipo e capitale iniziale.
+  // Alla prima apertura viene ricostruito dai capitali iniziali salvati in precedenza;
+  // i conti citati da transazioni e regole vengono aggiunti in automatico.
+  const [accounts, setAccounts] = useState<Account[]>(() => {
+    const stored = loadStoredValue<unknown>(ACCOUNTS_STORAGE_KEY, null);
+    if (Array.isArray(stored)) return sanitizeAccounts(stored);
+    const legacyCapitals = loadStoredValue<Record<string, number>>(ACCOUNT_INITIAL_CAPITALS_STORAGE_KEY, {});
+    return applyLegacyInitialCapitals([], legacyCapitals);
+  });
+
+  // Mappa "nome conto -> capitale iniziale" derivata dal registro (formato usato
+  // dai calcoli e mantenuto nel file dati per compatibilita' con le versioni precedenti).
+  const accountInitialCapitals = useMemo<Record<string, number>>(
+    () => Object.fromEntries(accounts.map((account) => [account.name, account.initialCapital])),
+    [accounts]
+  );
 
   const openingCash = useMemo(() => {
     const keys = Object.keys(accountInitialCapitals);
@@ -3192,6 +3232,185 @@ function App() {
     }
   }, [isStorageInitialized, transactions, ensureCategoriesAndSubcategories]);
 
+  // ---------------------------------------------------------------------------
+  // Registro dei conti
+  // ---------------------------------------------------------------------------
+
+  // Tiene allineati registro e riferimenti: i conti citati e non ancora registrati
+  // vengono aggiunti, e ogni riferimento viene riscritto con il nome canonico
+  // (cosi' "trade republic " e "Trade Republic" sono lo stesso conto).
+  useEffect(() => {
+    if (!isStorageInitialized) return;
+    // Gli abbonamenti non sono inclusi: non hanno piu' una schermata e quelli
+    // presenti sono solo dati di esempio, che altrimenti terrebbero "in uso" un conto.
+    const references = [
+      ...transactions.map((tx) => tx.account),
+      ...recurringTransactions.map((rec) => rec.account),
+      ...pianiAccumulo.map((pac) => pac.account),
+      ...mortgages.map((mortgage) => mortgage.account),
+      ...cashbackRules.map((rule) => rule.account),
+    ];
+    // Se il registro e' vuoto, la vecchia "cassa iniziale" unica va al primo conto
+    // (come faceva il calcolo dei saldi nelle versioni precedenti).
+    const withMissing = registerMissingAccounts(accounts, references, accounts.length === 0 ? storedOpeningCash : 0);
+    if (withMissing !== accounts) {
+      setAccounts(withMissing);
+      return; // la normalizzazione avviene al giro successivo, con il registro aggiornato
+    }
+
+    const canonical = canonicalNameMap(accounts);
+    const nextTransactions = normalizeAccountField(transactions, (tx) => tx.account, (tx, account) => ({ ...tx, account }), canonical);
+    if (nextTransactions !== transactions) setTransactions(nextTransactions);
+    const nextRecurring = normalizeAccountField(recurringTransactions, (rec) => rec.account, (rec, account) => ({ ...rec, account }), canonical);
+    if (nextRecurring !== recurringTransactions) setRecurringTransactions(nextRecurring);
+    const nextPac = normalizeAccountField(pianiAccumulo, (pac) => pac.account, (pac, account) => ({ ...pac, account }), canonical);
+    if (nextPac !== pianiAccumulo) setPianiAccumulo(nextPac);
+    const nextMortgages = normalizeAccountField(mortgages, (mortgage) => mortgage.account, (mortgage, account) => ({ ...mortgage, account }), canonical);
+    if (nextMortgages !== mortgages) setMortgages(nextMortgages);
+    const nextRules = normalizeAccountField(cashbackRules, (rule) => rule.account, (rule, account) => ({ ...rule, account }), canonical);
+    if (nextRules !== cashbackRules) setCashbackRules(nextRules);
+    // Gli asset sono legati al conto tramite l'istituto: si riallinea solo se coincide con un conto.
+    const nextAssets = normalizeAccountField(assets, (asset) => asset.institution, (asset, institution) => ({ ...asset, institution }), canonical);
+    if (nextAssets !== assets) setAssets(nextAssets);
+  }, [
+    isStorageInitialized,
+    accounts,
+    storedOpeningCash,
+    transactions,
+    recurringTransactions,
+    pianiAccumulo,
+    mortgages,
+    cashbackRules,
+    assets,
+  ]);
+
+  // Cosa usa ciascun conto (chiave normalizzata), voce per voce.
+  const accountUsage = useMemo(() => {
+    const usage = new Map<string, AccountUsage>();
+    const bump = (name: string | undefined, field: keyof AccountUsage) => {
+      const key = accountKey(name);
+      if (!key) return;
+      const entry = usage.get(key) || emptyAccountUsage();
+      entry[field] += 1;
+      usage.set(key, entry);
+    };
+    transactions.forEach((tx) => bump(tx.account, 'transactions'));
+    recurringTransactions.forEach((rec) => bump(rec.account, 'recurring'));
+    pianiAccumulo.forEach((pac) => bump(pac.account, 'pac'));
+    mortgages.forEach((mortgage) => bump(mortgage.account, 'mortgages'));
+    cashbackRules.forEach((rule) => bump(rule.account, 'cashback'));
+    assets.forEach((asset) => bump(asset.institution, 'assets'));
+    return usage;
+  }, [transactions, recurringTransactions, pianiAccumulo, mortgages, cashbackRules, assets]);
+
+  /** Sposta tutti i riferimenti da un conto a un altro (rinomina e unione). */
+  const moveAccountReferences = useCallback((fromName: string, toName: string) => {
+    setTransactions((prev) => replaceAccountField(prev, (tx) => tx.account, (tx, account) => ({ ...tx, account }), fromName, toName));
+    setRecurringTransactions((prev) => replaceAccountField(prev, (rec) => rec.account, (rec, account) => ({ ...rec, account }), fromName, toName));
+    setPianiAccumulo((prev) => replaceAccountField(prev, (pac) => pac.account, (pac, account) => ({ ...pac, account }), fromName, toName));
+    setMortgages((prev) => replaceAccountField(prev, (mortgage) => mortgage.account, (mortgage, account) => ({ ...mortgage, account }), fromName, toName));
+    setCashbackRules((prev) => replaceAccountField(prev, (rule) => rule.account, (rule, account) => ({ ...rule, account }), fromName, toName));
+    setAssets((prev) => replaceAccountField(prev, (asset) => asset.institution, (asset, institution) => ({ ...asset, institution }), fromName, toName));
+    setFilterAccount((prev) => (prev && accountKey(prev) === accountKey(fromName) ? toName : prev));
+  }, []);
+
+  const handleAddAccount = useCallback(
+    (rawName: string, type: Account['type'], initialCapital: number): string | null => {
+      const name = rawName.trim().replace(/\s+/g, ' ');
+      if (!name) return 'Inserisci il nome del conto.';
+      if (accounts.some((account) => accountKey(account.name) === accountKey(name))) {
+        return `Esiste già un conto "${name}".`;
+      }
+      const created: Account = { id: createAccountId(), name, type, initialCapital, archived: false, createdAt: Date.now() };
+      setAccounts((prev) => [...prev, created]);
+      setStatusMessage(`Conto "${name}" aggiunto.`);
+      return null;
+    },
+    [accounts]
+  );
+
+  const handleUpdateAccount = useCallback(
+    (id: string, patch: Partial<Pick<Account, 'type' | 'initialCapital' | 'archived'>>) => {
+      setAccounts((prev) => prev.map((account) => (account.id === id ? { ...account, ...patch } : account)));
+      if (patch.archived !== undefined) {
+        const account = accounts.find((item) => item.id === id);
+        if (account) {
+          setStatusMessage(patch.archived ? `Conto "${account.name}" archiviato.` : `Conto "${account.name}" riattivato.`);
+        }
+      }
+    },
+    [accounts]
+  );
+
+  const handleRenameAccount = useCallback(
+    (id: string, rawName: string): string | null => {
+      const account = accounts.find((item) => item.id === id);
+      if (!account) return 'Conto non trovato.';
+      const name = rawName.trim().replace(/\s+/g, ' ');
+      if (!name) return 'Il nome del conto non può essere vuoto.';
+      if (name === account.name) return null;
+      const clash = accounts.find((item) => item.id !== id && accountKey(item.name) === accountKey(name));
+      if (clash) return `Esiste già un conto "${clash.name}": usa "Unisci in…" per accorparli.`;
+      setAccounts((prev) => prev.map((item) => (item.id === id ? { ...item, name } : item)));
+      moveAccountReferences(account.name, name);
+      setStatusMessage(`Conto "${account.name}" rinominato in "${name}".`);
+      return null;
+    },
+    [accounts, moveAccountReferences]
+  );
+
+  const handleMergeAccount = useCallback(
+    (sourceId: string, targetId: string) => {
+      const source = accounts.find((item) => item.id === sourceId);
+      const target = accounts.find((item) => item.id === targetId);
+      if (!source || !target || source.id === target.id) return;
+      const usage = accountUsage.get(accountKey(source.name)) || emptyAccountUsage();
+      askConfirmation({
+        title: 'Unisci conti',
+        subtitle: `"${source.name}" → "${target.name}"`,
+        message: `Tutti i movimenti e i riferimenti di "${source.name}" passeranno a "${target.name}", il capitale iniziale verrà sommato e "${source.name}" verrà eliminato.`,
+        itemDetails: [
+          { label: 'Movimenti spostati', value: String(usage.transactions) },
+          { label: 'Altri riferimenti spostati', value: describeAccountUsage(usage, false) || 'nessuno' },
+          { label: 'Capitale iniziale risultante', value: formatEuro(source.initialCapital + target.initialCapital) },
+        ],
+        confirmLabel: 'Unisci',
+        confirmVariant: 'warning',
+        onConfirm: () => {
+          setAccounts((prev) =>
+            prev
+              .filter((item) => item.id !== source.id)
+              .map((item) => (item.id === target.id ? { ...item, initialCapital: item.initialCapital + source.initialCapital } : item))
+          );
+          moveAccountReferences(source.name, target.name);
+          setStatusMessage(`Conto "${source.name}" unito in "${target.name}".`);
+        },
+      });
+    },
+    [accounts, accountUsage, askConfirmation, moveAccountReferences]
+  );
+
+  const handleDeleteAccount = useCallback(
+    (id: string) => {
+      const account = accounts.find((item) => item.id === id);
+      if (!account) return;
+      const usage = accountUsage.get(accountKey(account.name));
+      if (usage && totalAccountUsage(usage) > 0) {
+        setStatusMessage(`Il conto "${account.name}" è usato: uniscilo a un altro conto oppure archivialo.`);
+        return;
+      }
+      askConfirmation({
+        title: 'Elimina conto',
+        message: `Il conto "${account.name}" non ha movimenti né riferimenti e verrà rimosso dal registro.`,
+        onConfirm: () => {
+          setAccounts((prev) => prev.filter((item) => item.id !== id));
+          setStatusMessage(`Conto "${account.name}" eliminato.`);
+        },
+      });
+    },
+    [accounts, accountUsage, askConfirmation]
+  );
+
   useEffect(() => {
     if (isStorageInitialized && assets.length > 0) {
       fetchAllTickers(false);
@@ -3256,9 +3475,14 @@ function App() {
       setSubscriptions(fileData.subscriptions);
       try { localStorage.setItem(SUBSCRIPTION_STORAGE_KEY, JSON.stringify(fileData.subscriptions)); } catch {}
     }
-    if (fileData.accountInitialCapitals && typeof fileData.accountInitialCapitals === 'object') {
-      setAccountInitialCapitals(fileData.accountInitialCapitals);
-      try { localStorage.setItem(ACCOUNT_INITIAL_CAPITALS_STORAGE_KEY, JSON.stringify(fileData.accountInitialCapitals)); } catch {}
+    if (Array.isArray(fileData.accounts)) {
+      const loadedAccounts = sanitizeAccounts(fileData.accounts);
+      setAccounts(loadedAccounts);
+      try { localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(loadedAccounts)); } catch {}
+    } else if (fileData.accountInitialCapitals && typeof fileData.accountInitialCapitals === 'object') {
+      // File scritto da una versione precedente (senza registro conti): si aggiornano
+      // solo i capitali iniziali, senza perdere tipo e stato dei conti gia' presenti.
+      setAccounts((prev) => applyLegacyInitialCapitals(prev, fileData.accountInitialCapitals));
     }
     if (typeof fileData.hideNumbers === 'boolean') {
       setHideNumbers(fileData.hideNumbers);
@@ -3361,6 +3585,7 @@ function App() {
       pianiAccumulo,
       mortgages,
       cashbackRules,
+      accounts,
       accountInitialCapitals,
       subscriptions,
       theme,
@@ -3397,6 +3622,7 @@ function App() {
     pianiAccumulo,
     mortgages,
     cashbackRules,
+    accounts,
     accountInitialCapitals,
     subscriptions,
     theme,
@@ -3572,6 +3798,76 @@ function App() {
   const handleOpenDataFolder = useCallback(async () => {
     if (window.budgetApp && typeof window.budgetApp.openDataFolder === 'function') {
       await window.budgetApp.openDataFolder();
+    }
+  }, []);
+
+  // Backup automatici: una copia datata al giorno, conservata dal lato nativo (Mac e iOS).
+  const backupsSupported = Boolean(window.budgetApp && typeof window.budgetApp.listBackups === 'function');
+  const [backupList, setBackupList] = useState<BackupFileInfo[]>([]);
+  const [backupBusy, setBackupBusy] = useState(false);
+
+  const refreshBackupList = useCallback(async () => {
+    if (!window.budgetApp?.listBackups) return;
+    try {
+      const result = await window.budgetApp.listBackups();
+      setBackupList(result?.success ? result.backups : []);
+    } catch {
+      setBackupList([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeSection === 'impostazioni') {
+      refreshBackupList();
+    }
+  }, [activeSection, refreshBackupList]);
+
+  const handleCreateBackupNow = useCallback(async () => {
+    if (!window.budgetApp?.createBackup) return;
+    setBackupBusy(true);
+    try {
+      const result = await window.budgetApp.createBackup(buildCurrentFullDataPayload(), 'manuale');
+      setStatusMessage(result?.success ? 'Backup creato.' : `Backup non riuscito: ${result?.error || 'errore sconosciuto'}.`);
+      await refreshBackupList();
+    } finally {
+      setBackupBusy(false);
+    }
+  }, [buildCurrentFullDataPayload, refreshBackupList]);
+
+  const handleRestoreBackup = useCallback(
+    async (backup: BackupFileInfo) => {
+      const bridge = window.budgetApp;
+      if (!bridge?.readBackup || !bridge.createBackup) return;
+      const label = describeBackupName(backup.name);
+      const confirmed = window.confirm(
+        `Ripristinare i dati del backup "${label}"?\n\nTutti i dati attuali verranno sostituiti. Prima del ripristino viene salvata automaticamente una copia dei dati attuali, così puoi tornare indietro.`
+      );
+      if (!confirmed) return;
+
+      setBackupBusy(true);
+      try {
+        const read = await bridge.readBackup(backup.name);
+        if (!read?.success || !read.data || typeof read.data !== 'object') {
+          setStatusMessage(`Impossibile leggere il backup: ${read?.error || 'file non valido'}.`);
+          return;
+        }
+        const safety = await bridge.createBackup(buildCurrentFullDataPayload(), 'prima-del-ripristino');
+        if (!safety?.success) {
+          setStatusMessage(`Ripristino annullato: non è stato possibile salvare prima i dati attuali (${safety?.error || 'errore sconosciuto'}).`);
+          return;
+        }
+        applyFullUserData(read.data, `backup del ${label}`);
+        await refreshBackupList();
+      } finally {
+        setBackupBusy(false);
+      }
+    },
+    [applyFullUserData, buildCurrentFullDataPayload, refreshBackupList]
+  );
+
+  const handleOpenBackupFolder = useCallback(async () => {
+    if (window.budgetApp?.openBackupFolder) {
+      await window.budgetApp.openBackupFolder();
     }
   }, []);
 
@@ -4091,11 +4387,12 @@ function App() {
 
   useEffect(() => {
     try {
+      window.localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts));
       window.localStorage.setItem(ACCOUNT_INITIAL_CAPITALS_STORAGE_KEY, JSON.stringify(accountInitialCapitals));
     } catch {
-      setStatusMessage('Impossibile salvare il capitale iniziale dei conti.');
+      setStatusMessage('Impossibile salvare i conti.');
     }
-  }, [accountInitialCapitals]);
+  }, [accounts, accountInitialCapitals]);
 
   useEffect(() => {
     try {
@@ -4195,13 +4492,11 @@ function App() {
     return Array.from(subSet).sort();
   }, [transactions, filterCategory]);
 
-  const uniqueAccounts = useMemo(() => {
-    const accountsSet = new Set<string>();
-    transactions.forEach((tx) => {
-      if (tx.account) accountsSet.add(tx.account);
-    });
-    return Array.from(accountsSet).sort();
-  }, [transactions]);
+  // Tutti i conti del registro (anche quelli senza movimenti o archiviati).
+  const uniqueAccounts = useMemo(
+    () => accounts.map((account) => account.name).sort((a, b) => a.localeCompare(b, 'it', { sensitivity: 'base' })),
+    [accounts]
+  );
 
   const transactionsById = useMemo(() => {
     const map = new Map<string, Transaction>();
@@ -4645,44 +4940,32 @@ function App() {
       .sort((a, b) => b.spent - a.spent);
   }, [budgetCategories, reportExpenseTransactions]);
 
+  // Account balances always cover the whole account history: from the opening date
+  // to the latest transaction entered, regardless of the report period selected.
   const reportAccountsBalances = useMemo(() => {
-    const startIso = reportRange.start;
-    const endIso = reportRange.end;
-
     return uniqueAccounts.map((accountName) => {
-      const allTxs = transactions.filter((tx) => tx.account === accountName);
+      const initialAllocated = accountInitialCapitals[accountName] || 0;
 
-      let initialAllocated = accountInitialCapitals[accountName] !== undefined ? accountInitialCapitals[accountName] : 0;
-      if (Object.keys(accountInitialCapitals).length === 0 && uniqueAccounts[0] === accountName) {
-        initialAllocated = openingCash;
-      }
-      
-      const activeTxs = allTxs.filter((tx) => tx.date >= openingDate);
-      const prevTxs = activeTxs.filter((tx) => tx.date < startIso);
-      const prevIncomes = prevTxs.filter((tx) => tx.kind === 'income').reduce((sum, tx) => sum + tx.amount, 0);
-      const prevExpenses = prevTxs.filter((tx) => tx.kind === 'expense').reduce((sum, tx) => sum + Math.abs(tx.amount), 0);
-
-      const rangeIncomes = activeTxs
-        .filter((tx) => tx.kind === 'income' && tx.date >= startIso && tx.date <= endIso)
+      const activeTxs = transactions.filter((tx) => tx.account === accountName && tx.date >= openingDate);
+      const totalIncomes = activeTxs
+        .filter((tx) => tx.kind === 'income')
         .reduce((sum, tx) => sum + tx.amount, 0);
-
-      const rangeExpenses = activeTxs
-        .filter((tx) => tx.kind === 'expense' && tx.date >= startIso && tx.date <= endIso)
+      const totalExpenses = activeTxs
+        .filter((tx) => tx.kind === 'expense')
         .reduce((sum, tx) => sum + Math.abs(tx.amount), 0);
 
-      // Liquidity includes the initial capital plus active transactions (prev and range)
-      const liquidity = initialAllocated + prevIncomes - prevExpenses + rangeIncomes - rangeExpenses;
+      const liquidity = initialAllocated + totalIncomes - totalExpenses;
 
       const assetsValue = assets
         .filter((asset) => asset.institution.trim().toLowerCase() === accountName.trim().toLowerCase())
         .reduce((sum, asset) => {
-          const txs = assetTransactions.filter((tx) => tx.assetId === asset.id && tx.date <= endIso);
-          const quantityOnDate = txs.length === 0 ? asset.quantity : txs.reduce((s, tx) => {
+          const txs = assetTransactions.filter((tx) => tx.assetId === asset.id);
+          const currentQty = txs.length === 0 ? asset.quantity : txs.reduce((s, tx) => {
             return tx.kind === 'buy' ? s + tx.quantity : s - tx.quantity;
           }, 0);
-          
-          const price = asset.ticker ? getHistoricalTickerPrice(asset.ticker, endIso, asset.unitValue) : asset.unitValue;
-          return sum + quantityOnDate * price;
+          const tData = asset.ticker ? tickerData[asset.ticker.toUpperCase()] : null;
+          const price = tData && typeof tData.price === 'number' ? tData.price : asset.unitValue;
+          return sum + currentQty * price;
         }, 0);
 
       const totalBalance = liquidity + assetsValue;
@@ -4690,14 +4973,14 @@ function App() {
       return {
         name: accountName,
         initialCapital: initialAllocated, // Must exactly correspond to what is written in settings
-        rangeIncomes,
-        rangeExpenses,
+        rangeIncomes: totalIncomes,
+        rangeExpenses: totalExpenses,
         liquidity,
         assetsValue,
         totalBalance,
       };
     });
-  }, [uniqueAccounts, transactions, reportRange, openingCash, accountInitialCapitals, assets, assetTransactions, getHistoricalTickerPrice, openingDate]);
+  }, [uniqueAccounts, transactions, accountInitialCapitals, assets, assetTransactions, tickerData, openingDate]);
 
   const expenseTotal = expenseTransactions.reduce((sum, transaction) => sum + Math.abs(transaction.amount), 0);
   const incomeTotal = incomeTransactions.reduce((sum, transaction) => sum + transaction.amount, 0);
@@ -5655,19 +5938,14 @@ function App() {
     ]),
   ).sort((a, b) => a.localeCompare(b, 'it', { sensitivity: 'base' }));
 
+  // Conti selezionabili nei moduli: quelli del registro non archiviati.
   const accountOptions = useMemo(() => {
-    const set = new Set<string>();
-    transactions.forEach((tx) => {
-      if (tx.account) set.add(tx.account);
-    });
-    Object.keys(accountInitialCapitals).forEach((acc) => {
-      if (acc) set.add(acc);
-    });
-    if (set.size === 0) {
-      set.add('Conto principale');
+    const names = accounts.filter((account) => !account.archived).map((account) => account.name);
+    if (names.length === 0) {
+      names.push('Conto principale');
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'it', { sensitivity: 'base' }));
-  }, [transactions, accountInitialCapitals]);
+    return names.sort((a, b) => a.localeCompare(b, 'it', { sensitivity: 'base' }));
+  }, [accounts]);
 
   const categoryRows = useMemo(() => {
     return budgetCategories.map((category) => {
@@ -11472,13 +11750,13 @@ function App() {
             </div>
 
             <p className="import-hint" style={{ marginTop: '2px', marginBottom: '14px' }}>
-              Dati calcolati per il periodo dal <strong>{formatDisplayDate(reportRange.start)}</strong> al <strong>{formatDisplayDate(reportRange.end)}</strong>.
+              Dati calcolati su tutto lo storico del conto, dal <strong>{formatDisplayDate(openingDate)}</strong> all'ultima transazione inserita.
             </p>
 
             <div className="account-balances-container" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               {reportAccountsBalances.length === 0 ? (
                 <div style={{ display: 'grid', placeItems: 'center', height: '100px', color: 'var(--muted)', fontSize: '0.9rem' }}>
-                  Nessun conto associato a transazioni in questo periodo.
+                  Nessun conto associato a transazioni.
                 </div>
               ) : (
                 reportAccountsBalances.map((acc) => (
@@ -14828,8 +15106,78 @@ function App() {
       <article className="panel large-panel">
         <div className="panel-header">
           <div>
-            <p className="panel-title">Configurazione Capitale Iniziale</p>
-            <h4>Imposta le cifre e la data di avvio per ogni conto</h4>
+            <p className="panel-title">Backup automatici</p>
+            <h4>Una copia dei dati al giorno, per tornare indietro in caso di errori</h4>
+          </div>
+        </div>
+        {backupsSupported ? (
+          <>
+            <p className="import-hint" style={{ marginBottom: '1rem' }}>
+              Al primo salvataggio di ogni giorno l'app crea una copia completa dei dati
+              {isIOSPlatform ? ' nella cartella Backup dell\'app (visibile nell\'app File)' : ' in Documenti / BudgetingMacApp / Backup'}.
+              Vengono conservate le ultime 30 copie. Prima di ogni ripristino i dati attuali vengono salvati in un backup a parte.
+            </p>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' }}>
+              <button type="button" className="pill pill-primary" onClick={handleCreateBackupNow} disabled={backupBusy}>
+                <Save size={16} aria-hidden="true" />
+                <span>Crea backup ora</span>
+              </button>
+              <button type="button" className="pill" onClick={handleOpenBackupFolder}>
+                {isIOSPlatform ? '📁 Apri la cartella Backup nell\'app File' : '📁 Apri cartella Backup'}
+              </button>
+            </div>
+            {backupList.length === 0 ? (
+              <p style={{ color: 'var(--muted)', fontSize: '0.85rem', margin: 0 }}>
+                Nessun backup ancora presente: il primo verrà creato al prossimo salvataggio.
+              </p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                {backupList.map((backup) => (
+                  <div
+                    key={backup.name}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                      padding: '8px 12px',
+                      borderRadius: '10px',
+                      border: '1px solid var(--border)',
+                      background: 'var(--panel-card-bg)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                      <strong style={{ fontSize: '0.86rem' }}>{describeBackupName(backup.name)}</strong>
+                      <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>
+                        {formatNumber(backup.size / 1024, 0)} KB
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="pill"
+                      onClick={() => handleRestoreBackup(backup)}
+                      disabled={backupBusy}
+                      style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                    >
+                      Ripristina
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        ) : (
+          <p className="import-hint" style={{ margin: 0 }}>
+            I backup automatici sono disponibili nell'app per Mac e iOS. Dal browser usa "Esporta copia user-data.json".
+          </p>
+        )}
+      </article>
+
+      <article className="panel large-panel">
+        <div className="panel-header">
+          <div>
+            <p className="panel-title">Conti e capitale iniziale</p>
+            <h4>Gestisci i conti, il loro tipo e il saldo alla data di avvio</h4>
           </div>
         </div>
         <p className="import-hint" style={{ marginBottom: '1.2rem' }}>
@@ -14852,20 +15200,22 @@ function App() {
             </label>
           </div>
 
-          <div style={{ marginTop: '20px', paddingTop: '16px', borderTop: '1px solid var(--border)' }}>
-            <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text)', display: 'block', marginBottom: '4px' }}>
-              Capitale Iniziale per Conto
-            </span>
-            <p style={{ fontSize: '0.72rem', color: 'var(--muted)', marginBottom: '16px' }}>
-              Imposta il saldo iniziale di ogni conto alla data iniziale ({formatDisplayDate(openingDate)}).
-            </p>
-
-            {uniqueAccounts.length === 0 ? (
-              <div style={{ padding: '20px', background: 'var(--overlay-subtle)', borderRadius: '14px', border: '1px solid var(--border)', fontSize: '0.8rem', color: 'var(--muted)', textAlign: 'center' }}>
-                Nessun conto rilevato nelle transazioni esistenti.
-                <div style={{ marginTop: '12px', maxWidth: '300px', margin: '12px auto 0', textAlign: 'left' }}>
+          <div style={{ marginTop: '20px', paddingTop: '16px', borderTop: '1px solid var(--border)', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <AccountsManager
+              accounts={accounts}
+              usage={accountUsage}
+              openingDateLabel={formatDisplayDate(openingDate)}
+              formatEuro={formatEuro}
+              onAdd={handleAddAccount}
+              onUpdate={handleUpdateAccount}
+              onRename={handleRenameAccount}
+              onMerge={handleMergeAccount}
+              onDelete={handleDeleteAccount}
+            />
+            {accounts.length === 0 && (
+                <div style={{ marginTop: '12px', maxWidth: '300px', margin: '0', textAlign: 'left' }}>
                   <label className="form-field" style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>Capitale Iniziale Fallback (€)</span>
+                    <span style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>Cassa iniziale (verrà assegnata al primo conto rilevato dai movimenti) (€)</span>
                     <AmountInput
                       step="any"
                       value={storedOpeningCash}
@@ -14878,77 +15228,6 @@ function App() {
                     />
                   </label>
                 </div>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {uniqueAccounts.map((accountName) => {
-                  const val = accountInitialCapitals[accountName] !== undefined ? accountInitialCapitals[accountName] : 0;
-                  return (
-                    <div
-                      key={`settings-capital-${accountName}`}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        background: 'var(--panel-card-bg)',
-                        padding: '12px 16px',
-                        borderRadius: '14px',
-                        border: '1px solid var(--border)',
-                        gap: '12px',
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                        <span style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text)' }}>{accountName}</span>
-                        <span style={{ fontSize: '0.7rem', color: 'var(--muted)' }}>Saldo iniziale al {formatDisplayDate(openingDate)}</span>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', maxWidth: '180px', minWidth: '140px' }}>
-                        <AmountInput
-                          step="any"
-                          value={val === 0 ? '' : val}
-                          placeholder="0.00"
-                          onChange={(event) => {
-                            const inputVal = event.target.value === '' ? 0 : parseAmountInput(event.target.value);
-                            setAccountInitialCapitals((prev) => ({
-                              ...prev,
-                              [accountName]: inputVal,
-                            }));
-                            setStatusMessage(`Capitale iniziale per "${accountName}" impostato a ${formatEuro(inputVal)}.`);
-                          }}
-                          style={{
-                            width: '100%',
-                            padding: '6px 12px',
-                            borderRadius: '8px',
-                            border: '1px solid var(--border)',
-                            background: 'var(--input-bg)',
-                            color: 'var(--text)',
-                            textAlign: 'right',
-                            fontWeight: 600,
-                            fontSize: '0.85rem',
-                          }}
-                        />
-                        <span style={{ fontSize: '0.85rem', color: 'var(--muted)', fontWeight: 600 }}>€</span>
-                      </div>
-                    </div>
-                  );
-                })}
-                <div
-                  style={{
-                    marginTop: '8px',
-                    padding: '12px 16px',
-                    borderRadius: '14px',
-                    border: '1px dashed var(--border)',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    fontSize: '0.85rem',
-                    background: 'var(--accent-soft)',
-                  }}
-                >
-                  <span style={{ color: 'var(--muted)', fontWeight: 500 }}>Cassa Iniziale Totale (Somma):</span>
-                  <strong style={{ color: 'var(--accent)', fontSize: '0.95rem' }}>{formatEuro(openingCash)}</strong>
-                </div>
-              </div>
             )}
           </div>
         </div>
@@ -15001,7 +15280,7 @@ function App() {
             </div>
             <div style={{ display: 'flex', flexDirection: 'column' }}>
               <span style={{ fontSize: '0.72rem', color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.08em', fontWeight: 700 }}>
-                Conferma Eliminazione
+                {confirmModal.confirmVariant === 'danger' ? 'Conferma Eliminazione' : 'Conferma'}
               </span>
               <h3 style={{ fontSize: '1.25rem', fontWeight: 700, margin: '4px 0 0', color: 'var(--text)' }}>
                 {confirmModal.title}
@@ -15534,7 +15813,7 @@ function App() {
           isOpen={showReceiptModal}
           onClose={() => setShowReceiptModal(false)}
           onConfirm={handleConfirmReceipt}
-          accountOptions={uniqueAccounts}
+          accountOptions={accountOptions}
           categoryOptions={categoryOptions}
         />
         {renderConfirmModal()}
