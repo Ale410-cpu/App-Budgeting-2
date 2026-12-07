@@ -38,6 +38,8 @@ import { saveGeneratedFile } from './utils/fileSave';
 import type { ParsedTransaction } from './utils/smartFileParser';
 import type { BackupFileInfo, DataFileInfo, UpdateCheckResult, UpdateProgress } from './global';
 import { formatNumber } from './utils/italianNumber';
+import { roundMoney } from './utils/money';
+import { CURRENT_SCHEMA_VERSION, migrateUserData, payloadHasUserData } from './utils/dataSchema';
 import {
   type Account,
   accountKey,
@@ -49,6 +51,7 @@ import {
   replaceAccountField,
   sanitizeAccounts,
 } from './utils/accounts';
+import { SaveProblemBanner, SaveStatusIndicator } from './components/SaveStatusIndicator';
 import { AccountsManager, type AccountUsage, describeAccountUsage, emptyAccountUsage, totalAccountUsage } from './components/AccountsManager';
 
 const LINKED_FILE_INFO_STORAGE_KEY = 'budget_linked_datafile_info_v1';
@@ -56,11 +59,12 @@ const FULL_DATA_SNAPSHOT_STORAGE_KEY = 'budget_full_user_data_snapshot_v1';
 const PERSISTENT_IDB_NAME = 'BudgetAppPersistentDB';
 const PERSISTENT_IDB_STORE = 'app_state';
 
-function saveToPersistentIdb(key: string, value: any): Promise<void> {
+/** Salva un valore in IndexedDB. Risolve `true` solo se la scrittura è andata a buon fine. */
+function saveToPersistentIdb(key: string, value: any): Promise<boolean> {
   return new Promise((resolve) => {
     try {
       if (typeof window === 'undefined' || !window.indexedDB) {
-        resolve();
+        resolve(false);
         return;
       }
       const req = window.indexedDB.open(PERSISTENT_IDB_NAME, 1);
@@ -77,19 +81,23 @@ function saveToPersistentIdb(key: string, value: any): Promise<void> {
           tx.objectStore(PERSISTENT_IDB_STORE).put(value, key);
           tx.oncomplete = () => {
             db.close();
-            resolve();
+            resolve(true);
           };
           tx.onerror = () => {
             db.close();
-            resolve();
+            resolve(false);
+          };
+          tx.onabort = () => {
+            db.close();
+            resolve(false);
           };
         } catch {
-          resolve();
+          resolve(false);
         }
       };
-      req.onerror = () => resolve();
+      req.onerror = () => resolve(false);
     } catch {
-      resolve();
+      resolve(false);
     }
   });
 }
@@ -414,6 +422,63 @@ function purgeLegacyGithubToken(): void {
     window.localStorage.removeItem(LEGACY_GITHUB_TOKEN_STORAGE_KEY);
   } catch {}
 }
+
+/**
+ * Copia locale dei dati in `localStorage`, divisa per entità.
+ *
+ * Non è la fonte dei dati: serve solo a mostrare subito l'ultimo stato
+ * all'avvio, prima che il file principale sia letto. Si scrive in un unico
+ * punto (il salvataggio automatico) dallo stesso payload che finisce nel
+ * file, così copia locale e file non possono divergere.
+ *
+ * Restituisce `false` se lo spazio di `localStorage` è esaurito.
+ */
+function writeLocalDataCache(payload: Record<string, unknown>): boolean {
+  const entries: Array<[string, unknown]> = [
+    [STORAGE_KEY, payload.transactions],
+    [ORDER_STORAGE_KEY, payload.transactionOrder],
+    [BUDGET_STORAGE_KEY, payload.budgetCategories],
+    [ASSET_STORAGE_KEY, payload.assets],
+    [OPENING_CASH_STORAGE_KEY, payload.openingCash],
+    [OPENING_NET_WORTH_STORAGE_KEY, payload.openingNetWorth],
+    [OPENING_DATE_STORAGE_KEY, payload.openingDate],
+    [ASSET_TX_STORAGE_KEY, payload.assetTransactions],
+    [RECURRING_TX_STORAGE_KEY, payload.recurringTransactions],
+    [PAC_STORAGE_KEY, payload.pianiAccumulo],
+    [MORTGAGE_STORAGE_KEY, payload.mortgages],
+    [CASHBACK_RULES_STORAGE_KEY, payload.cashbackRules],
+    [SUBSCRIPTION_STORAGE_KEY, payload.subscriptions],
+    [ACCOUNTS_STORAGE_KEY, payload.accounts],
+    [ACCOUNT_INITIAL_CAPITALS_STORAGE_KEY, payload.accountInitialCapitals],
+    [HIDE_NUMBERS_STORAGE_KEY, payload.hideNumbers],
+  ];
+  let ok = true;
+  for (const [key, value] of entries) {
+    if (value === undefined) continue;
+    try {
+      window.localStorage.setItem(key, JSON.stringify(value));
+    } catch {
+      ok = false;
+    }
+  }
+  return ok;
+}
+
+/** Messaggio leggibile da un errore qualsiasi. */
+function describeError(err: unknown, fallback = 'errore sconosciuto'): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'string' && err.trim()) return err;
+  return fallback;
+}
+
+type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'blocked';
+
+/** Perché il salvataggio automatico è sospeso. */
+type SaveBlock = {
+  /** `newer-schema`: file scritto da una versione più recente; `load-error`: file non leggibile. */
+  kind: 'newer-schema' | 'load-error';
+  message: string;
+};
 
 const defaultCashbackRules: CashbackRule[] = [
   {
@@ -3155,11 +3220,6 @@ function App() {
     loadStoredValue<CashbackRule[]>(CASHBACK_RULES_STORAGE_KEY, defaultCashbackRules)
   );
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(CASHBACK_RULES_STORAGE_KEY, JSON.stringify(cashbackRules));
-    } catch {}
-  }, [cashbackRules]);
   const [recurringDraft, setRecurringDraft] = useState({
     merchant: '',
     amount: '',
@@ -3198,6 +3258,12 @@ function App() {
   const [hoveredPointIndex, setHoveredPointIndex] = useState<number | null>(null);
   const [hoveredSpecificPointIndex, setHoveredSpecificPointIndex] = useState<number | null>(null);
   const [isStorageInitialized, setIsStorageInitialized] = useState(false);
+  // Stato del salvataggio automatico, mostrato nella barra in alto: un errore
+  // di scrittura non deve mai passare inosservato.
+  const [saveState, setSaveState] = useState<{ status: SaveStatus; at?: number; message?: string }>({ status: 'idle' });
+  const [saveBlock, setSaveBlock] = useState<SaveBlock | null>(null);
+  const [saveRetryToken, setSaveRetryToken] = useState(0);
+  const migrationBackupDoneRef = useRef(false);
   const autoPostCheckedRef = useRef(false);
 
   const ensureCategoriesAndSubcategories = useCallback((items: { category: string; subcategory?: string }[]) => {
@@ -3507,68 +3573,81 @@ function App() {
     }
   }, [isStorageInitialized, assets.length, fetchAllTickers]);
 
-  const applyFullUserData = useCallback((fileData: any, sourceDesc = 'file') => {
-    if (!fileData || typeof fileData !== 'object') return false;
+  const applyFullUserData = useCallback((rawData: any, sourceDesc = 'file') => {
+    if (!rawData || typeof rawData !== 'object') return false;
+
+    // Ogni file letto (avvio, iCloud Drive, backup, import) passa dalle
+    // migrazioni: così i dati in memoria sono sempre allo schema corrente.
+    const migration = migrateUserData(rawData);
+    const fileData: any = migration.data;
+
+    if (migration.newerThanApp) {
+      setSaveBlock({
+        kind: 'newer-schema',
+        message: `Il file dati è stato salvato da una versione più recente dell'app (formato ${migration.fromVersion}, questa versione arriva al ${CURRENT_SCHEMA_VERSION}). Aggiorna l'app: finché non lo fai il salvataggio automatico resta sospeso, per non cancellare i dati che questa versione non conosce.`,
+      });
+    } else {
+      // Dati letti correttamente e compatibili: il salvataggio può ripartire.
+      setSaveBlock(null);
+      if (
+        migration.fromVersion < CURRENT_SCHEMA_VERSION &&
+        !migrationBackupDoneRef.current &&
+        payloadHasUserData(rawData) &&
+        window.budgetApp?.createBackup
+      ) {
+        // Copia del file com'era prima della migrazione, per poter tornare indietro.
+        migrationBackupDoneRef.current = true;
+        window.budgetApp.createBackup(rawData, 'prima-della-migrazione').catch((err) => {
+          console.error('Backup prima della migrazione non riuscito:', err);
+        });
+      }
+    }
 
     let restoredCount = 0;
 
     if (Array.isArray(fileData.transactions)) {
       setTransactions(fileData.transactions);
-      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(fileData.transactions)); } catch {}
       restoredCount += fileData.transactions.length;
     }
     if (Array.isArray(fileData.transactionOrder)) {
       setTransactionOrder(fileData.transactionOrder);
-      try { localStorage.setItem(ORDER_STORAGE_KEY, JSON.stringify(fileData.transactionOrder)); } catch {}
     }
     if (Array.isArray(fileData.budgetCategories)) {
       setBudgetCategories(fileData.budgetCategories);
-      try { localStorage.setItem(BUDGET_STORAGE_KEY, JSON.stringify(fileData.budgetCategories)); } catch {}
     }
     if (Array.isArray(fileData.assets)) {
       setAssets(fileData.assets);
-      try { localStorage.setItem(ASSET_STORAGE_KEY, JSON.stringify(fileData.assets)); } catch {}
     }
     if (typeof fileData.openingCash === 'number') {
       setStoredOpeningCash(fileData.openingCash);
-      try { localStorage.setItem(OPENING_CASH_STORAGE_KEY, JSON.stringify(fileData.openingCash)); } catch {}
     }
     if (typeof fileData.openingNetWorth === 'number') {
       setOpeningNetWorth(fileData.openingNetWorth);
-      try { localStorage.setItem(OPENING_NET_WORTH_STORAGE_KEY, JSON.stringify(fileData.openingNetWorth)); } catch {}
     }
     if (typeof fileData.openingDate === 'string') {
       setOpeningDate(fileData.openingDate);
-      try { localStorage.setItem(OPENING_DATE_STORAGE_KEY, JSON.stringify(fileData.openingDate)); } catch {}
     }
     if (Array.isArray(fileData.assetTransactions)) {
       setAssetTransactions(fileData.assetTransactions);
-      try { localStorage.setItem(ASSET_TX_STORAGE_KEY, JSON.stringify(fileData.assetTransactions)); } catch {}
     }
     if (Array.isArray(fileData.recurringTransactions)) {
       setRecurringTransactions(fileData.recurringTransactions);
-      try { localStorage.setItem(RECURRING_TX_STORAGE_KEY, JSON.stringify(fileData.recurringTransactions)); } catch {}
     }
     if (Array.isArray(fileData.pianiAccumulo)) {
       setPianiAccumulo(fileData.pianiAccumulo);
-      try { localStorage.setItem(PAC_STORAGE_KEY, JSON.stringify(fileData.pianiAccumulo)); } catch {}
     }
     if (Array.isArray(fileData.mortgages)) {
       setMortgages(fileData.mortgages);
-      try { localStorage.setItem(MORTGAGE_STORAGE_KEY, JSON.stringify(fileData.mortgages)); } catch {}
     }
     if (Array.isArray(fileData.cashbackRules)) {
       setCashbackRules(fileData.cashbackRules);
-      try { localStorage.setItem(CASHBACK_RULES_STORAGE_KEY, JSON.stringify(fileData.cashbackRules)); } catch {}
     }
     if (Array.isArray(fileData.subscriptions)) {
       setSubscriptions(fileData.subscriptions);
-      try { localStorage.setItem(SUBSCRIPTION_STORAGE_KEY, JSON.stringify(fileData.subscriptions)); } catch {}
     }
     if (Array.isArray(fileData.accounts)) {
       const loadedAccounts = sanitizeAccounts(fileData.accounts);
       setAccounts(loadedAccounts);
-      try { localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(loadedAccounts)); } catch {}
     } else if (fileData.accountInitialCapitals && typeof fileData.accountInitialCapitals === 'object') {
       // File scritto da una versione precedente (senza registro conti): si aggiornano
       // solo i capitali iniziali, senza perdere tipo e stato dei conti gia' presenti.
@@ -3576,7 +3655,6 @@ function App() {
     }
     if (typeof fileData.hideNumbers === 'boolean') {
       setHideNumbers(fileData.hideNumbers);
-      try { localStorage.setItem(HIDE_NUMBERS_STORAGE_KEY, JSON.stringify(fileData.hideNumbers)); } catch {}
     }
     if (fileData.theme === 'light' || fileData.theme === 'dark') {
       setTheme(fileData.theme);
@@ -3648,7 +3726,10 @@ function App() {
       saveToPersistentIdb(LINKED_FILE_INFO_STORAGE_KEY, updatedInfo);
     }
 
-    setStatusMessage(`Dati e configurazione completa ripristinati con successo da ${sourceDesc} (${restoredCount} movimenti riconosciuti).`);
+    const migrationNote = migration.changes.length > 0
+      ? ` Dati aggiornati al formato ${CURRENT_SCHEMA_VERSION}: ${migration.changes.join('; ')}.`
+      : '';
+    setStatusMessage(`Dati e configurazione completa ripristinati con successo da ${sourceDesc} (${restoredCount} movimenti riconosciuti).${migrationNote}`);
     return true;
   }, [normalizeGithubRepo]);
 
@@ -3663,6 +3744,7 @@ function App() {
       (activePath.includes('/') ? activePath.slice(0, activePath.lastIndexOf('/')) : 'iCloud Drive');
 
     return {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
       transactions,
       transactionOrder,
       budgetCategories,
@@ -4102,6 +4184,12 @@ function App() {
           }
         } catch (err) {
           console.error('Errore durante il caricamento dei dati da disco:', err);
+          // Il file esiste ma non si riesce a leggere: se l'autosave partisse,
+          // lo sovrascriverebbe con la copia locale (forse più vecchia).
+          setSaveBlock({
+            kind: 'load-error',
+            message: `Non è stato possibile leggere il file dati (${describeError(err)}). Stai vedendo la copia locale: il salvataggio automatico è sospeso per non sovrascrivere il file. Riprova a leggerlo, ripristina un backup oppure scegli di salvare comunque.`,
+          });
         }
         await refreshDataFileInfo();
       } else {
@@ -4219,44 +4307,155 @@ function App() {
     return JSON.stringify(stable);
   }, [buildCurrentFullDataPayload]);
 
+  // Ultimo payload non ancora salvato: serve per non perderlo se la finestra
+  // si chiude durante l'attesa del salvataggio automatico.
+  const pendingSaveRef = useRef(false);
+  const buildPayloadRef = useRef(buildCurrentFullDataPayload);
+  buildPayloadRef.current = buildCurrentFullDataPayload;
+  const saveBlockRef = useRef(saveBlock);
+  saveBlockRef.current = saveBlock;
+
   useEffect(() => {
     if (!isStorageInitialized) return;
 
-    const timer = setTimeout(() => {
+    if (saveBlock) {
+      pendingSaveRef.current = false;
+      setSaveState({ status: 'blocked', message: saveBlock.message });
+      return;
+    }
+
+    pendingSaveRef.current = true;
+    setSaveState((prev) => (prev.status === 'error' ? prev : { status: 'saving', at: prev.at }));
+    let cancelled = false;
+
+    const timer = setTimeout(async () => {
       const dataToSave = buildCurrentFullDataPayload();
       const bridge = window.budgetApp;
+      const cacheOk = writeLocalDataCache(dataToSave);
+      let error: string | null = null;
 
       if (bridge && typeof bridge.saveData === 'function') {
-        bridge
-          .saveData(dataToSave)
-          .then(() => {
-            refreshDataFileInfo();
-          })
-          .catch((err) => {
-            console.error('Errore durante il salvataggio dei dati su disco:', err);
-          });
-      } else {
-        // Persist full snapshot & keep chosen file info locked locally
         try {
-          const serialized = JSON.stringify(dataToSave);
-          localStorage.setItem(FULL_DATA_SNAPSHOT_STORAGE_KEY, serialized);
-          if (dataFileInfo) {
-            const updatedInfo: DataFileInfo = {
-              ...dataFileInfo,
-              size: serialized.length,
-              lastModified: Date.now(),
-              exists: true,
-            };
-            localStorage.setItem(LINKED_FILE_INFO_STORAGE_KEY, JSON.stringify(updatedInfo));
-            saveToPersistentIdb(LINKED_FILE_INFO_STORAGE_KEY, updatedInfo);
+          const result = await bridge.saveData(dataToSave);
+          // Electron risponde { success: false } invece di lanciare un errore.
+          if (result && result.success === false) {
+            error = result.error || 'il file dati non è stato scritto';
           }
-        } catch {}
-        saveToPersistentIdb(FULL_DATA_SNAPSHOT_STORAGE_KEY, dataToSave);
+        } catch (err) {
+          error = describeError(err);
+        }
+        if (!error) refreshDataFileInfo();
+      } else {
+        // Web: lo snapshot completo in IndexedDB è la fonte dei dati, la copia
+        // per entità in localStorage è solo una cache per l'avvio.
+        const idbOk = await saveToPersistentIdb(FULL_DATA_SNAPSHOT_STORAGE_KEY, dataToSave);
+        if (idbOk) {
+          // Uno snapshot completo anche in localStorage resterebbe indietro
+          // rispetto a IndexedDB: meglio non tenerne una terza copia.
+          try { localStorage.removeItem(FULL_DATA_SNAPSHOT_STORAGE_KEY); } catch {}
+        } else if (!cacheOk) {
+          error = 'spazio di archiviazione del browser esaurito o non disponibile';
+        }
+        if (dataFileInfo) {
+          const updatedInfo: DataFileInfo = {
+            ...dataFileInfo,
+            size: JSON.stringify(dataToSave).length,
+            lastModified: Date.now(),
+            exists: true,
+          };
+          try {
+            localStorage.setItem(LINKED_FILE_INFO_STORAGE_KEY, JSON.stringify(updatedInfo));
+          } catch {}
+          saveToPersistentIdb(LINKED_FILE_INFO_STORAGE_KEY, updatedInfo);
+        }
+      }
+
+      if (cancelled) return;
+      pendingSaveRef.current = false;
+      if (error) {
+        console.error('Errore durante il salvataggio dei dati:', error);
+        setSaveState({ status: 'error', at: Date.now(), message: error });
+      } else {
+        setSaveState({ status: 'saved', at: Date.now() });
       }
     }, 700);
 
-    return () => clearTimeout(timer);
-  }, [isStorageInitialized, dataSignature]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isStorageInitialized, dataSignature, saveBlock, saveRetryToken]);
+
+  // Un salvataggio fallito viene ritentato da solo; il primo errore viene
+  // anche segnalato con un messaggio.
+  const lastSaveErrorRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (saveState.status !== 'error') {
+      lastSaveErrorRef.current = null;
+      return;
+    }
+    if (lastSaveErrorRef.current === null) {
+      setStatusMessage(`Salvataggio non riuscito: ${saveState.message}. Le modifiche sono ancora qui: riprovo tra poco.`);
+    }
+    lastSaveErrorRef.current = saveState.message || '';
+    const retry = setTimeout(() => setSaveRetryToken((token) => token + 1), 15000);
+    return () => clearTimeout(retry);
+  }, [saveState]);
+
+  // Chiusura della finestra con un salvataggio ancora in attesa: lo si invia
+  // subito (la richiesta parte anche se la pagina si sta chiudendo).
+  useEffect(() => {
+    const flushPendingSave = () => {
+      if (!pendingSaveRef.current || saveBlockRef.current) return;
+      const payload = buildPayloadRef.current();
+      writeLocalDataCache(payload);
+      const bridge = window.budgetApp;
+      if (bridge && typeof bridge.saveData === 'function') {
+        bridge.saveData(payload).catch(() => {});
+      } else {
+        saveToPersistentIdb(FULL_DATA_SNAPSHOT_STORAGE_KEY, payload);
+      }
+    };
+    window.addEventListener('beforeunload', flushPendingSave);
+    window.addEventListener('pagehide', flushPendingSave);
+    return () => {
+      window.removeEventListener('beforeunload', flushPendingSave);
+      window.removeEventListener('pagehide', flushPendingSave);
+    };
+  }, []);
+
+  const handleRetrySave = useCallback(() => {
+    setSaveRetryToken((token) => token + 1);
+  }, []);
+
+  /** Rilegge il file dati dopo un errore di lettura. */
+  const handleRetryLoadData = useCallback(async () => {
+    const bridge = window.budgetApp;
+    if (!bridge || typeof bridge.loadData !== 'function') return;
+    try {
+      const fileData = await bridge.loadData();
+      if (fileData) {
+        applyFullUserData(fileData, 'file user-data.json principale');
+      } else {
+        setSaveBlock(null);
+        setStatusMessage('Nessun file dati trovato: verrà creato con i dati attuali.');
+      }
+      await refreshDataFileInfo();
+    } catch (err) {
+      setStatusMessage(`Il file dati non è ancora leggibile: ${describeError(err)}.`);
+    }
+  }, [applyFullUserData, refreshDataFileInfo]);
+
+  /** L'utente sceglie di riprendere il salvataggio nonostante il blocco. */
+  const handleForceResumeSave = useCallback(() => {
+    if (!saveBlock) return;
+    const warning = saveBlock.kind === 'newer-schema'
+      ? 'Il file è stato scritto da una versione più recente dell\'app: salvando adesso, i dati che questa versione non conosce andranno persi.'
+      : 'Il file dati verrà sovrascritto con i dati che vedi adesso. Il file illeggibile è stato messo da parte come copia, se è stato possibile.';
+    if (!window.confirm(`${warning}\n\nRiprendere comunque il salvataggio automatico?`)) return;
+    setSaveBlock(null);
+    setStatusMessage('Salvataggio automatico ripreso.');
+  }, [saveBlock]);
 
   // Automatic posting of recurring transactions and PACs on startup and sync
   // Con `manual` vengono registrati solo i movimenti indicati (chiave "tipo:id"),
@@ -4380,7 +4579,7 @@ function App() {
             category: m.category,
             subcategory: m.subcategory,
             account: m.account,
-            amount: -Math.abs(row.payment),
+            amount: -roundMoney(Math.abs(row.payment)),
             kind: 'expense',
             note: `Rata mutuo ${m.name} del ${formatDisplayDate(row.date)} — quota capitale ${formatEuro(row.principal)}, interessi ${formatEuro(row.interest)}${m.bank ? ` (${m.bank})` : ''}`,
           };
@@ -4575,119 +4774,12 @@ function App() {
     executeAutoPostSync();
   }, [isStorageInitialized, executeAutoPostSync]);
 
+  // La copia locale (localStorage) dei dati non si scrive più entità per
+  // entità: la aggiorna il salvataggio automatico, dallo stesso payload che
+  // finisce nel file (vedi `writeLocalDataCache`).
   useEffect(() => {
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(transactions));
-    } catch {
-      setStatusMessage('Impossibile salvare automaticamente i dati locali.');
-    }
-  }, [transactions]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(ORDER_STORAGE_KEY, JSON.stringify(transactionOrder));
-    } catch {
-      setStatusMessage('Impossibile salvare il riordino delle transazioni.');
-    }
-  }, [transactionOrder]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(BUDGET_STORAGE_KEY, JSON.stringify(budgetCategories));
-    } catch {
-      setStatusMessage('Impossibile salvare i budget modificati.');
-    }
-  }, [budgetCategories]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(ASSET_STORAGE_KEY, JSON.stringify(assets));
-    } catch {
-      setStatusMessage('Impossibile salvare gli asset modificati.');
-    }
-  }, [assets]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(OPENING_CASH_STORAGE_KEY, JSON.stringify(storedOpeningCash));
-    } catch {
-      setStatusMessage('Impossibile salvare la cassa iniziale.');
-    }
-  }, [storedOpeningCash]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(accounts));
-      window.localStorage.setItem(ACCOUNT_INITIAL_CAPITALS_STORAGE_KEY, JSON.stringify(accountInitialCapitals));
-    } catch {
-      setStatusMessage('Impossibile salvare i conti.');
-    }
-  }, [accounts, accountInitialCapitals]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(OPENING_NET_WORTH_STORAGE_KEY, JSON.stringify(openingNetWorth));
-    } catch {
-      setStatusMessage('Impossibile salvare il patrimonio netto iniziale.');
-    }
-  }, [openingNetWorth]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(RECURRING_TX_STORAGE_KEY, JSON.stringify(recurringTransactions));
-    } catch {
-      setStatusMessage('Impossibile salvare le transazioni ricorrenti.');
-    }
-  }, [recurringTransactions]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(PAC_STORAGE_KEY, JSON.stringify(pianiAccumulo));
-    } catch {
-      setStatusMessage('Impossibile salvare i piani di accumulo.');
-    }
-  }, [pianiAccumulo]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(MORTGAGE_STORAGE_KEY, JSON.stringify(mortgages));
-    } catch {
-      setStatusMessage('Impossibile salvare i mutui.');
-    }
-  }, [mortgages]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(OPENING_DATE_STORAGE_KEY, JSON.stringify(openingDate));
-    } catch {
-      setStatusMessage('Impossibile salvare la data del capitale iniziale.');
-    }
-  }, [openingDate]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(ASSET_TX_STORAGE_KEY, JSON.stringify(assetTransactions));
-    } catch {
-      setStatusMessage('Impossibile salvare le transazioni degli asset.');
-    }
-  }, [assetTransactions]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(HIDE_NUMBERS_STORAGE_KEY, JSON.stringify(hideNumbers));
-    } catch {
-      setStatusMessage('Impossibile salvare le preferenze di privacy.');
-    }
     setGlobalHideNumbers(hideNumbers);
   }, [hideNumbers]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(SUBSCRIPTION_STORAGE_KEY, JSON.stringify(subscriptions));
-    } catch {
-      setStatusMessage('Impossibile salvare gli abbonamenti.');
-    }
-  }, [subscriptions]);
 
   const activeSectionConfig = sections.find((section) => section.id === activeSection) ?? sections[0];
 
@@ -5611,7 +5703,7 @@ function App() {
             id: `cb-${cb.id}-${dateStr}`,
             sourceId: cb.id,
             name: cb.destination === 'asset' ? `Saveback: ${cb.name}` : `Cashback: ${cb.name}`,
-            amount: parseFloat(estAmount.toFixed(2)),
+            amount: roundMoney(estAmount),
             kind: cb.destination === 'asset' ? 'pac' : 'income',
             dateStr,
             categoryOrAsset: cb.destination === 'asset' ? (targetAsset ? targetAsset.name : 'Investimento Asset') : 'Cashback Conto',
@@ -6554,7 +6646,7 @@ function App() {
 
   const handleAddRecurringTransaction = (e: FormEvent) => {
     e.preventDefault();
-    const amountVal = parseAmountInput(recurringDraft.amount);
+    const amountVal = roundMoney(parseAmountInput(recurringDraft.amount));
     if (isNaN(amountVal) || amountVal <= 0) {
       setStatusMessage('Inserisci un importo valido maggiore di zero.');
       return;
@@ -6716,7 +6808,7 @@ function App() {
 
   const handleAddPAC = (e: FormEvent) => {
     e.preventDefault();
-    const amountVal = parseAmountInput(pacDraft.amount);
+    const amountVal = roundMoney(parseAmountInput(pacDraft.amount));
     if (isNaN(amountVal) || amountVal <= 0) {
       setStatusMessage('Inserisci un importo PAC valido maggiore di zero.');
       return;
@@ -7658,7 +7750,7 @@ function App() {
    */
   const handleConfirmReceipt = useCallback(
     (receipt: ReceiptDraft) => {
-      const amount = Math.abs(Number(receipt.amount));
+      const amount = roundMoney(Math.abs(Number(receipt.amount)));
       if (!Number.isFinite(amount) || amount <= 0) {
         setStatusMessage('Importo non valido: la transazione non e\' stata creata.');
         return;
@@ -7691,7 +7783,7 @@ function App() {
   );
 
   const handleSubmitTransfer = () => {
-    const amountValue = parseAmountInput(draft.amount);
+    const amountValue = roundMoney(parseAmountInput(draft.amount));
     const fromAccount = draft.account.trim();
     const toAccount = draft.transferToAccount.trim();
     if (!fromAccount || !toAccount) {
@@ -7746,7 +7838,7 @@ function App() {
       return;
     }
 
-    const amountValue = parseAmountInput(draft.amount);
+    const amountValue = roundMoney(parseAmountInput(draft.amount));
 
     if (!draft.merchant.trim() || !draft.category.trim() || !draft.account.trim()) {
       setStatusMessage('Compila almeno esercente, categoria e conto.');
@@ -9966,7 +10058,7 @@ function App() {
             category: imported.category,
             subcategory: imported.subcategory,
             account: destinationAccount || imported.account || 'Conto Principale',
-            amount: imported.amount,
+            amount: roundMoney(imported.amount),
             kind: imported.kind,
             note: imported.note,
           };
@@ -16498,11 +16590,18 @@ function App() {
         <section className="status-banner" aria-live="polite" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
           <span className="status-badge">Azioni</span>
           <p style={{ flex: 1, minWidth: '180px' }}>{statusMessage}</p>
-          <div className="autosave-indicator" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', color: 'var(--success)', fontWeight: 500 }}>
-            <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: 'var(--success)', display: 'inline-block' }}></span>
-            <span>Autosalvataggio attivo (v{APP_VERSION})</span>
-          </div>
+          <SaveStatusIndicator status={saveState.status} at={saveState.at} version={APP_VERSION} />
         </section>
+
+        <SaveProblemBanner
+          status={saveState.status}
+          message={saveState.message}
+          blockKind={saveBlock?.kind}
+          onRetrySave={handleRetrySave}
+          onRetryLoad={window.budgetApp ? handleRetryLoadData : undefined}
+          onForceResume={handleForceResumeSave}
+          onOpenBackups={() => handleSectionChange('impostazioni')}
+        />
 
         <input
           ref={importInputRef}

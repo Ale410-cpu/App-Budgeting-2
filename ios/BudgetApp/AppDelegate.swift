@@ -20,7 +20,9 @@ import WebKit
 @main
 final class AppDelegate: UIResponder, UIApplicationDelegate {
 
-    var window: UIWindow?
+    /// Controller con la WebView: lo crea l'AppDelegate all'avvio e lo
+    /// mostra la scena (`SceneDelegate`) nella sua finestra.
+    private(set) var rootController: UIViewController?
 
     private var webView: WKWebView?
     private var schemeHandler: AppSchemeHandler?
@@ -38,15 +40,28 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
+    /// Da iOS 27 un'app senza ciclo di vita a scene viene chiusa all'avvio:
+    /// la finestra la crea `SceneDelegate`, dichiarato in Info.plist.
+    func application(
+        _ application: UIApplication,
+        configurationForConnecting connectingSceneSession: UISceneSession,
+        options: UIScene.ConnectionOptions
+    ) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: "Default", sessionRole: connectingSceneSession.role)
+        configuration.delegateClass = SceneDelegate.self
+        return configuration
+    }
+
     /// L'app va in background: allinea subito il file su iCloud Drive, cosi'
-    /// l'altra piattaforma vede subito i dati.
-    func applicationDidEnterBackground(_ application: UIApplication) {
+    /// l'altra piattaforma vede subito i dati. Chiamato da `SceneDelegate`.
+    func handleDidEnterBackground() {
         bridge?.flushPrimaryFile()
     }
 
     /// Se il sistema ha terminato il processo WebView (memoria insufficiente)
     /// la app si riapre su una pagina bianca: in quel caso si ricarica.
-    func applicationDidBecomeActive(_ application: UIApplication) {
+    /// Chiamato da `SceneDelegate`.
+    func handleDidBecomeActive() {
         // I timer sono sospesi in background: al rientro in primo piano
         // controlliamo se il file su iCloud Drive e' cambiato.
         bridge?.checkPrimaryFileNow()
@@ -153,10 +168,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             webView.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor),
         ])
 
-        let window = UIWindow(frame: UIScreen.main.bounds)
-        window.rootViewController = controller
-        window.makeKeyAndVisible()
-        self.window = window
+        self.rootController = controller
 
         self.webView = webView
         self.schemeHandler = schemeHandler
@@ -165,6 +177,42 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         webView.load(URLRequest(url: AppSchemeHandler.startURL))
         hasLoadedWebContent = true
         NSLog("[BudgetApp] avvio: caricamento %@ (root: %@)", AppSchemeHandler.startURL.absoluteString, schemeHandler.rootPath)
+    }
+}
+
+// MARK: - Scene
+
+/// Crea la finestra dell'app dentro la scena e inoltra all'AppDelegate gli
+/// eventi di primo piano / background (con le scene, quelli di
+/// `UIApplicationDelegate` non vengono piu' chiamati).
+@objc(SceneDelegate)
+final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+
+    var window: UIWindow?
+
+    private var appDelegate: AppDelegate? {
+        UIApplication.shared.delegate as? AppDelegate
+    }
+
+    func scene(
+        _ scene: UIScene,
+        willConnectTo session: UISceneSession,
+        options connectionOptions: UIScene.ConnectionOptions
+    ) {
+        guard let windowScene = scene as? UIWindowScene,
+              let controller = appDelegate?.rootController else { return }
+        let window = UIWindow(windowScene: windowScene)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        self.window = window
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        appDelegate?.handleDidBecomeActive()
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        appDelegate?.handleDidEnterBackground()
     }
 }
 

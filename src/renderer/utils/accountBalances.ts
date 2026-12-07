@@ -4,7 +4,11 @@
  * Liquidità = capitale iniziale + entrate - uscite dalla data di apertura in poi
  * (tutto lo storico, indipendente dal periodo del report).
  * Asset = quantità attuale × prezzo di mercato (o valore unitario se manca il prezzo).
+ *
+ * Le somme degli importi passano dai centesimi interi (vedi `money.ts`).
  */
+
+import { fromCents, roundMoney, sumMoneyBy, toCents } from './money';
 
 export type BalanceTransaction = {
   date: string;
@@ -58,9 +62,9 @@ export function computeAccountBalances(input: {
     const initialCapital = initialCapitals[accountName] || 0;
 
     const activeTxs = transactions.filter((tx) => tx.account === accountName && tx.date >= openingDate);
-    const rangeIncomes = activeTxs.filter((tx) => tx.kind === 'income').reduce((sum, tx) => sum + tx.amount, 0);
-    const rangeExpenses = activeTxs.filter((tx) => tx.kind === 'expense').reduce((sum, tx) => sum + Math.abs(tx.amount), 0);
-    const liquidity = initialCapital + rangeIncomes - rangeExpenses;
+    const rangeIncomes = sumMoneyBy(activeTxs.filter((tx) => tx.kind === 'income'), (tx) => tx.amount);
+    const rangeExpenses = sumMoneyBy(activeTxs.filter((tx) => tx.kind === 'expense'), (tx) => Math.abs(tx.amount));
+    const liquidity = fromCents(toCents(initialCapital) + toCents(rangeIncomes) - toCents(rangeExpenses));
 
     const key = accountName.trim().toLowerCase();
     const assetsValue = assets
@@ -78,7 +82,7 @@ export function computeAccountBalances(input: {
       rangeExpenses,
       liquidity,
       assetsValue,
-      totalBalance: liquidity + assetsValue,
+      totalBalance: roundMoney(liquidity + assetsValue),
     };
   });
 }
@@ -95,9 +99,10 @@ export function liquidityAt(input: {
   date: string;
 }): number {
   const { accountName, initialCapital, transactions, openingDate, date } = input;
-  return transactions
+  const cents = transactions
     .filter((tx) => tx.account === accountName && tx.date >= openingDate && tx.date <= date)
-    .reduce((sum, tx) => (tx.kind === 'income' ? sum + tx.amount : sum - Math.abs(tx.amount)), initialCapital);
+    .reduce((sum, tx) => (tx.kind === 'income' ? sum + toCents(tx.amount) : sum - toCents(Math.abs(tx.amount))), toCents(initialCapital));
+  return fromCents(cents);
 }
 
 export type ReconciliationAdjustment = {
@@ -111,7 +116,7 @@ export type ReconciliationAdjustment = {
 
 /** Rettifica necessaria per allineare il saldo calcolato a quello reale. */
 export function reconciliationAdjustment(computed: number, real: number): ReconciliationAdjustment {
-  const difference = Math.round((real - computed) * 100) / 100;
+  const difference = fromCents(toCents(real) - toCents(computed));
   if (difference === 0) return { difference: 0, kind: null, amount: 0 };
   return { difference, kind: difference > 0 ? 'income' : 'expense', amount: Math.abs(difference) };
 }

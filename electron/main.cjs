@@ -708,6 +708,39 @@ function readValidBudgetJsonFile(filePath) {
   return null;
 }
 
+/**
+ * Se `filePath` esiste ma non contiene JSON valido, ne salva una copia
+ * accanto (`user-data.illeggibile-<data>-<ora>.json`) prima che il prossimo
+ * salvataggio lo sovrascriva. Restituisce il percorso della copia, oppure
+ * null se il file è leggibile, assente o vuoto. Non solleva mai errori.
+ */
+const quarantinedPaths = new Map();
+function quarantineUnreadableDataFile(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size < 2) return null;
+    try {
+      JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+      return null;
+    } catch {}
+    if (quarantinedPaths.has(filePath)) return quarantinedPaths.get(filePath);
+    const ext = path.extname(filePath) || '.json';
+    const base = path.basename(filePath, ext);
+    const copyPath = path.join(
+      path.dirname(filePath),
+      `${base}.illeggibile-${localDateStamp()}-${localTimeStamp()}${ext}`
+    );
+    fs.copyFileSync(filePath, copyPath);
+    quarantinedPaths.set(filePath, copyPath);
+    console.warn(`File dati illeggibile: copia conservata in ${copyPath}`);
+    return copyPath;
+  } catch (error) {
+    console.error('Impossibile mettere da parte il file dati illeggibile:', error?.message || error);
+    return null;
+  }
+}
+
 function findBestDataFile() {
   // CRITICAL: If user explicitly set a primary file path, ALWAYS keep that path as primary!
   const recordedInfo = getRecordedPrimaryInfo();
@@ -795,51 +828,61 @@ let lastSemanticHash = '';
 
 async function safeWriteJson(targetPath, data, primaryReferencePath = null) {
   isWritingData = true;
-  const dir = path.dirname(targetPath);
-  await fs.promises.mkdir(dir, { recursive: true });
+  try {
+    const dir = path.dirname(targetPath);
+    await fs.promises.mkdir(dir, { recursive: true });
 
-  const refPath = primaryReferencePath || targetPath;
-  const payloadWithMeta =
-    data && typeof data === 'object'
-      ? {
-          ...data,
-          _fileMeta: {
-            fileName: path.basename(refPath),
-            macFilePath: refPath,
-            folderPath: path.dirname(refPath),
-            displayLocation: formatFriendlyDataLocation(refPath),
-            isICloud: isICloudPath(refPath),
-            updatedAt: new Date().toISOString(),
-          },
-        }
-      : data;
+    const refPath = primaryReferencePath || targetPath;
+    const payloadWithMeta =
+      data && typeof data === 'object'
+        ? {
+            ...data,
+            _fileMeta: {
+              fileName: path.basename(refPath),
+              macFilePath: refPath,
+              folderPath: path.dirname(refPath),
+              displayLocation: formatFriendlyDataLocation(refPath),
+              isICloud: isICloudPath(refPath),
+              updatedAt: new Date().toISOString(),
+            },
+          }
+        : data;
 
-  const tempPath = path.join(dir, `.user-data-${Date.now()}-${crypto.randomUUID()}.tmp`);
-  const serialized = JSON.stringify(payloadWithMeta, null, 2);
-  lastWrittenHash = crypto.createHash('md5').update(serialized).digest('hex');
+    const tempPath = path.join(dir, `.user-data-${Date.now()}-${crypto.randomUUID()}.tmp`);
+    const serialized = JSON.stringify(payloadWithMeta, null, 2);
+    lastWrittenHash = crypto.createHash('md5').update(serialized).digest('hex');
 
-  await fs.promises.writeFile(tempPath, serialized, 'utf-8');
-
-  // Retry rename if locked by another app or session
-  let attempts = 0;
-  while (attempts < 6) {
     try {
-      await fs.promises.rename(tempPath, targetPath);
-      break;
-    } catch {
-      attempts++;
-      if (attempts >= 6) {
-        await fs.promises.writeFile(targetPath, serialized, 'utf-8');
-        try { await fs.promises.unlink(tempPath); } catch {}
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 60));
+      await fs.promises.writeFile(tempPath, serialized, 'utf-8');
+    } catch (error) {
+      // Per esempio disco pieno: niente file temporanei a metà lasciati in giro.
+      try { await fs.promises.unlink(tempPath); } catch {}
+      throw error;
     }
-  }
 
-  setTimeout(() => {
-    isWritingData = false;
-  }, 1200);
+    // Retry rename if locked by another app or session
+    let attempts = 0;
+    while (attempts < 6) {
+      try {
+        await fs.promises.rename(tempPath, targetPath);
+        break;
+      } catch {
+        attempts++;
+        if (attempts >= 6) {
+          await fs.promises.writeFile(targetPath, serialized, 'utf-8');
+          try { await fs.promises.unlink(tempPath); } catch {}
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 60));
+      }
+    }
+  } finally {
+    // Anche se la scrittura fallisce il flag va rilasciato, altrimenti il
+    // watcher ignorerebbe per sempre le modifiche fatte dall'esterno.
+    setTimeout(() => {
+      isWritingData = false;
+    }, 1200);
+  }
 }
 
 let activeFileWatcher = null;
@@ -1328,28 +1371,46 @@ ipcMain.handle('app:load-data', async (event) => {
     throw new Error('Unauthorized IPC sender');
   }
 
+  let best;
   try {
-    const best = findBestDataFile();
+    best = findBestDataFile();
     activeDataFilePath = best.filePath;
     setupDataFileWatcher(activeDataFilePath);
-
-    // Ripulisce il token GitHub rimasto in chiaro nelle versioni precedenti.
-    purgeLegacyGithubTokenFromFile(activeDataFilePath);
-
-    if (best.data) {
-      return best.data;
-    }
-
-    if (fs.existsSync(activeDataFilePath)) {
-      const content = await fs.promises.readFile(activeDataFilePath, 'utf-8');
-      return JSON.parse(content);
-    }
-
-    return null;
   } catch (error) {
     console.error('Failed to load user data:', error?.message || error);
     return null;
   }
+
+  // Un file principale illeggibile verrebbe sovrascritto dal prossimo
+  // salvataggio: prima se ne conserva una copia.
+  const quarantinePath = quarantineUnreadableDataFile(activeDataFilePath);
+
+  // Ripulisce il token GitHub rimasto in chiaro nelle versioni precedenti.
+  purgeLegacyGithubTokenFromFile(activeDataFilePath);
+
+  if (best.data) {
+    // Dati recuperati da una copia di riserva leggibile.
+    return best.data;
+  }
+
+  if (fs.existsSync(activeDataFilePath)) {
+    try {
+      const content = await fs.promises.readFile(activeDataFilePath, 'utf-8');
+      if (!content.trim()) return null;
+      return JSON.parse(content);
+    } catch (error) {
+      console.error('Failed to parse user data:', error?.message || error);
+      // L'errore arriva al renderer, che sospende il salvataggio automatico
+      // invece di sovrascrivere il file con la copia locale.
+      throw new Error(
+        quarantinePath
+          ? `il file ${path.basename(activeDataFilePath)} non è un JSON valido; una copia è stata conservata in ${quarantinePath}`
+          : `il file ${path.basename(activeDataFilePath)} non è leggibile (${error?.message || 'errore'})`
+      );
+    }
+  }
+
+  return null;
 });
 
 ipcMain.handle('app:save-data', async (event, data) => {
@@ -1401,16 +1462,26 @@ ipcMain.handle('app:save-data', async (event, data) => {
     if (semanticHash && semanticHash === lastSemanticHash && fs.existsSync(activeDataFilePath)) {
       return { success: true, filePath: activeDataFilePath };
     }
-    lastSemanticHash = semanticHash;
 
     // 2. Write to the active primary path LAST and lock it as primary
     await safeWriteJson(activeDataFilePath, payload, activeDataFilePath);
+    // L'impronta si registra solo dopo una scrittura riuscita: se la si
+    // registrasse prima, dopo un errore il salvataggio successivo con gli
+    // stessi dati verrebbe saltato e risulterebbe "riuscito".
+    lastSemanticHash = semanticHash;
     recordPrimaryDataPath(activeDataFilePath, Boolean(recordedInfo?.isCustomPrimary));
 
     return { success: true, filePath: activeDataFilePath };
   } catch (error) {
     console.error('Failed to save user data:', error?.message || error);
-    return { success: false, error: 'Errore durante il salvataggio dei dati' };
+    const reason = error?.code === 'ENOSPC'
+      ? 'disco pieno'
+      : error?.code === 'EACCES' || error?.code === 'EPERM'
+        ? 'permessi insufficienti sulla cartella dei dati'
+        : error?.code === 'EROFS'
+          ? 'la cartella dei dati è di sola lettura'
+          : error?.message || 'errore sconosciuto';
+    return { success: false, error: `il file dati non è stato scritto (${reason})` };
   }
 });
 

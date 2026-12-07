@@ -2210,3 +2210,85 @@ img.brand-mark:hover {
   from { transform: translateY(100%); }
   to { transform: translateY(0); }
 }
+
+/* ── Stato del salvataggio automatico ─────────────────────────────── */
+.save-indicator {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--success);
+  white-space: nowrap;
+}
+
+.save-indicator--pending {
+  color: var(--muted);
+}
+
+.save-indicator--error {
+  color: var(--danger);
+  font-weight: 700;
+}
+
+.save-indicator--warning {
+  color: var(--warning);
+  font-weight: 700;
+}
+
+.save-indicator-spin {
+  animation: save-indicator-spin 1s linear infinite;
+}
+
+@keyframes save-indicator-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.save-problem {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 14px 18px;
+  margin-bottom: 18px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--warning-border);
+  background: var(--warning-soft);
+  color: var(--text);
+}
+
+.save-problem > svg {
+  margin-top: 2px;
+  color: var(--warning);
+  flex-shrink: 0;
+}
+
+.save-problem--error {
+  border-color: var(--danger-border-strong);
+  background: var(--danger-soft);
+}
+
+.save-problem--error > svg {
+  color: var(--danger);
+}
+
+.save-problem-body {
+  flex: 1;
+  min-width: 220px;
+}
+
+.save-problem-body p {
+  margin: 4px 0 0;
+  color: var(--text);
+  font-size: 0.88rem;
+}
+
+.save-problem-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}

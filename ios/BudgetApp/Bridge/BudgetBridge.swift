@@ -308,10 +308,13 @@ final class BudgetBridge: NSObject, WKScriptMessageHandler, UIDocumentPickerDele
                 reply(id, value: ["success": true, "filePath": dataFileURL.path])
                 return
             }
-            lastSemanticHash = semanticHash
 
             // Copia locale (sempre disponibile, anche offline).
             try data.write(to: dataFileURL, options: .atomic)
+            // L'impronta si registra solo dopo una scrittura riuscita: se la
+            // si registrasse prima, dopo un errore il salvataggio successivo
+            // con gli stessi dati verrebbe saltato e risulterebbe riuscito.
+            lastSemanticHash = semanticHash
 
             // File principale (iCloud Drive o altra cartella scelta).
             if primaryStore.hasPrimaryFile() {
@@ -322,8 +325,16 @@ final class BudgetBridge: NSObject, WKScriptMessageHandler, UIDocumentPickerDele
                     if let parsed = primaryStore.readParsed() {
                         emit(event: "dataUpdatedOnDisk", payload: parsed)
                     }
-                } else {
-                    _ = primaryStore.write(data)
+                } else if !primaryStore.write(data) {
+                    // La copia locale e' salva, ma il file condiviso no: lo si
+                    // segnala, cosi' l'app mostra l'errore e ritenta.
+                    lastSemanticHash = ""
+                    reply(id, value: [
+                        "success": false,
+                        "filePath": dataFileURL.path,
+                        "error": "il file su iCloud Drive non e' stato aggiornato (i dati sono salvi sul telefono)",
+                    ])
+                    return
                 }
             }
 
