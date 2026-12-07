@@ -4,6 +4,8 @@
  * Le due righe si modificano e si cancellano sempre insieme.
  */
 
+import { isTransferCategory } from './cashback';
+
 export const TRANSFER_CATEGORY = 'Trasferimenti';
 export const TRANSFER_SUBCATEGORY = 'Giroconto';
 
@@ -99,4 +101,72 @@ export function expandWithTransferLegs<T extends { id: string; transferId?: stri
     if (t.transferId && transferIds.has(t.transferId)) idSet.add(t.id);
   });
   return Array.from(idSet);
+}
+
+/** Vero se la riga è un giroconto: collegata (`transferId`) o con categoria di trasferimento. */
+export function isTransferTransaction(tx: { transferId?: string; category?: string; subcategory?: string }): boolean {
+  return Boolean(tx.transferId) || isTransferCategory(tx.category, tx.subcategory);
+}
+
+export type TransactionSummary = {
+  totalIncome: number;
+  totalExpense: number;
+  netTotal: number;
+  incomeCount: number;
+  expenseCount: number;
+  /** Giroconti, tenuti fuori da entrate, uscite e saldo netto. */
+  transferIn: number;
+  transferOut: number;
+  transferCount: number;
+  totalCount: number;
+  /** Media su entrate e uscite reali (giroconti esclusi). */
+  avgTransaction: number;
+};
+
+/**
+ * Riepiloga un elenco di movimenti tenendo i giroconti a parte: spostare soldi
+ * tra i propri conti non è né un'entrata né una spesa.
+ */
+export function summarizeTransactions(
+  list: ReadonlyArray<{ amount: number; kind: string; transferId?: string; category?: string; subcategory?: string }>
+): TransactionSummary {
+  let totalIncome = 0;
+  let totalExpense = 0;
+  let incomeCount = 0;
+  let expenseCount = 0;
+  let transferIn = 0;
+  let transferOut = 0;
+  let transferCount = 0;
+
+  list.forEach((tx) => {
+    const value = Math.abs(tx.amount);
+    const isIncome = tx.kind === 'income' || tx.amount > 0;
+    if (isTransferTransaction(tx)) {
+      transferCount++;
+      if (isIncome) transferIn += value;
+      else transferOut += value;
+      return;
+    }
+    if (isIncome) {
+      totalIncome += value;
+      incomeCount++;
+    } else {
+      totalExpense += value;
+      expenseCount++;
+    }
+  });
+
+  const realCount = incomeCount + expenseCount;
+  return {
+    totalIncome,
+    totalExpense,
+    netTotal: totalIncome - totalExpense,
+    incomeCount,
+    expenseCount,
+    transferIn,
+    transferOut,
+    transferCount,
+    totalCount: list.length,
+    avgTransaction: realCount > 0 ? (totalIncome + totalExpense) / realCount : 0,
+  };
 }

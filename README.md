@@ -131,6 +131,28 @@ npm run test:notification
 Il comando avvia l'app impacchettata con `--test-notification`, che pubblica una
 notifica di sistema reale e riporta l'esito.
 
+## Struttura del codice 🗂️
+
+Il renderer (`src/renderer/`) è diviso così:
+
+| Percorso | Contenuto |
+|----------|-----------|
+| `App.tsx` | stato dell'app, logica delle sezioni e interfaccia |
+| `types.ts` | tipi dei dati (movimenti, budget, asset, ricorrenti, PAC, mutui…) |
+| `appDefaults.ts` | sezioni, valori iniziali e bozze vuote dei form |
+| `storage/` | copia locale in `localStorage` e snapshot in IndexedDB |
+| `utils/` | logica pura e testata: saldi, giroconti, scadenze dei ricorrenti (`recurringSchedule.ts`), formattazione, schema e validazione dei dati, blocco con password, import ed export Excel |
+| `components/` | componenti dell'interfaccia (editor dei movimenti e dei budget, grafici, simulazioni, finestre di import…) |
+
+I componenti più pesanti (import con pdf.js/xlsx/jszip, scansione scontrini,
+Simulazioni, Sankey, cashback, export Excel) si caricano **solo quando
+servono**: nella build desktop diventano file separati in `dist/assets`, e
+l'avvio scarica ed esegue solo il codice principale. La build iOS resta un
+unico file HTML (vedi `vite.config.ios.ts`).
+
+I test (`npm test`) girano anche su GitHub Actions a ogni push su `main` e su
+ogni pull request.
+
 ## Installazione delle dipendenze
 
 Prima di avviare o impacchettare l'applicazione, assicurati di installare tutte le dipendenze richieste:
@@ -352,6 +374,53 @@ Le informazioni salvate e protette includono:
 - Le transazioni ricorrenti configurate (settimanali, mensili, giorni personalizzati) e attive
 - I piani di accumulo del capitale (PAC) attivi legati ai tuoi asset portafoglio
 
+### Blocco con password 🔐
+
+Da **Impostazioni → Blocco con password** si può chiedere una password
+all'apertura dell'app. Il file `user-data.json` **resta in chiaro**: la
+password impedisce solo all'app di mostrare i dati finché non la si inserisce.
+
+- **Cosa protegge**: chi apre l'app sul Mac o sull'iPhone. **Non** protegge il
+  file: chi lo apre con un editor di testo (o accede a iCloud Drive) vede i
+  dati. Per quello ci sono FileVault e il codice dell'iPhone.
+- **Se si perde la password non si perde nulla**: si chiude l'app, si toglie
+  il campo `"appLock"` da `user-data.json` e la si riapre. La schermata di
+  blocco lo spiega sotto "Password dimenticata?".
+- **Nel file c'è solo un verificatore**, mai la password: PBKDF2-SHA256
+  (600.000 iterazioni, sale casuale) nel campo `appLock`
+  (`src/renderer/utils/appLock.ts`). Il blocco segue il file, quindi vale su
+  Mac e iPhone se usano lo stesso file su iCloud Drive.
+- **Backup e import non cambiano il blocco**: ripristinare un backup di quando
+  la password non c'era non la toglie. Rileggere il file principale (avvio,
+  iCloud Drive) invece prende il blocco scritto nel file.
+- **Mentre l'app è bloccata** i dati sono caricati ma non vengono disegnati, e
+  gli automatismi (ricorrenti, notifiche con gli importi) aspettano lo sblocco.
+- **File cifrati dalle versioni precedenti** (`"format": "budget-app-encrypted"`):
+  l'app chiede la password una volta, li apre e li salva di nuovo in chiaro,
+  tenendo la stessa password come blocco. I backup cifrati si aprono allo
+  stesso modo al momento del ripristino.
+- **Sblocco con Touch ID / Face ID** (Impostazioni → Blocco con password →
+  "Sblocca con Touch ID"): la password viene conservata dal sistema e
+  restituita all'app solo dopo l'identificazione biometrica; all'avvio l'app
+  la chiede subito.
+  - **Mac**: `systemPreferences.promptTouchID` + `safeStorage` di Electron
+    (chiave nel Portachiavi, file `touch-id-unlock.bin` nella cartella dati
+    dell'app). Con la firma ad-hoc, dopo un aggiornamento macOS può chiedere
+    una volta il permesso di accesso al Portachiavi.
+  - **iPhone**: elemento del Portachiavi con `.biometryCurrentSet`, solo su
+    questo dispositivo e solo con il codice attivo. Se cambiano volti o
+    impronte registrati, la password va reinserita a mano.
+  - È per dispositivo: va attivato su ognuno. Se la password viene cambiata
+    altrove, al primo sblocco manuale la copia salvata si aggiorna.
+
+### Validazione dei dati letti
+
+Ogni file letto (avvio, iCloud Drive, backup, import) passa da
+`migrateUserData` (schema) e poi da `validateUserData`
+(`src/renderer/utils/dataValidation.ts`): ogni campo arriva ai calcoli con il
+tipo giusto (importi come testo, date con orario, valori sconosciuti vengono
+corretti), senza mai eliminare record validi né campi sconosciuti.
+
 ---
 
 ## Aggiornamenti Automatici da GitHub 🚀
@@ -390,10 +459,9 @@ chiede mai credenziali e non accede al Portachiavi di sistema.
 
 Dettagli utili:
 
-- **Nessuna credenziale in giro**: il renderer non legge né scrive segreti, il
-  processo principale non usa `safeStorage` e non ci sono più voci nel
-  Portachiavi di macOS né nel Keychain di iOS (quindi più nessuna richiesta di
-  password di login all'avvio).
+- **Nessuna credenziale per gli aggiornamenti**: niente token GitHub, né nel
+  file dati né nel Portachiavi. Il Portachiavi si usa solo se attivi lo
+  sblocco con Touch ID / Face ID (vedi "Blocco con password").
 - **Pulizia delle vecchie installazioni**: un token salvato dalle versioni
   precedenti in `localStorage` o dentro `user-data.json` viene rimosso al primo
   avvio (il file dati viene riscritto senza il campo `githubToken`).

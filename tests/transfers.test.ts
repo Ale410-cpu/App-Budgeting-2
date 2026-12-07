@@ -53,3 +53,23 @@ test('trova le due righe da una qualsiasi ed elimina sempre entrambe', () => {
   assert.deepEqual(expandWithTransferLegs(all, ['b']).sort(), ['a', 'b']);
   assert.deepEqual(expandWithTransferLegs(all, ['c']), ['c']);
 });
+
+test('riepilogo: i giroconti restano fuori da entrate, uscite e saldo netto', async () => {
+  const { summarizeTransactions } = await import('../src/renderer/utils/transfers');
+  const summary = summarizeTransactions([
+    ...pair,
+    { amount: 1500, kind: 'income', category: 'Stipendio' },
+    { amount: -40, kind: 'expense', category: 'Spesa' },
+    { amount: -100, kind: 'expense', category: 'Trasferimenti' },
+  ]);
+  assert.equal(summary.totalIncome, 1500);
+  assert.equal(summary.totalExpense, 40);
+  assert.equal(summary.netTotal, 1460);
+  assert.equal(summary.incomeCount, 1);
+  assert.equal(summary.expenseCount, 1);
+  assert.equal(summary.transferCount, 3);
+  assert.equal(summary.transferIn, 250);
+  assert.equal(summary.transferOut, 350);
+  assert.equal(summary.totalCount, 5);
+  assert.equal(summary.avgTransaction, 770);
+});

@@ -55,14 +55,16 @@ export function SaveProblemBanner({
   onRetryLoad,
   onForceResume,
   onOpenBackups,
+  onUnlock,
 }: {
   status: SaveIndicatorStatus;
   message?: string;
-  blockKind?: 'newer-schema' | 'load-error';
+  blockKind?: 'newer-schema' | 'load-error' | 'locked';
   onRetrySave: () => void;
   onRetryLoad?: () => void;
   onForceResume: () => void;
   onOpenBackups: () => void;
+  onUnlock?: () => void;
 }) {
   if (status !== 'error' && status !== 'blocked') return null;
   const isError = status === 'error';
@@ -89,14 +91,22 @@ export function SaveProblemBanner({
             Rileggi il file
           </button>
         )}
+        {!isError && blockKind === 'locked' && onUnlock && (
+          <button type="button" className="pill" onClick={onUnlock}>
+            Sblocca
+          </button>
+        )}
         {!isError && (
           <>
             <button type="button" className="pill" onClick={onOpenBackups}>
               Backup
             </button>
-            <button type="button" className="pill" onClick={onForceResume}>
-              Salva comunque
-            </button>
+            {/* Un file cifrato (versione precedente) non ancora aperto non va mai sovrascritto. */}
+            {blockKind !== 'locked' && (
+              <button type="button" className="pill" onClick={onForceResume}>
+                Salva comunque
+              </button>
+            )}
           </>
         )}
       </div>

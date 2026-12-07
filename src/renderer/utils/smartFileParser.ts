@@ -1,14 +1,28 @@
 import * as XLSX from 'xlsx';
 import { isDangerousKey, sanitizeParsedObject, safeAssign } from './security';
 import { inferCategory } from './categoryInference';
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import JSZip from 'jszip';
 import snappy from 'snappyjs';
 
-// Setup PDF.js worker
-if (typeof window !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
+/**
+ * pdf.js (~400 KB, più il worker da 1,4 MB) si carica solo quando l'utente
+ * importa davvero un PDF. Tenerlo fuori dagli import statici permette anche
+ * di testare il resto del parser con Node.
+ */
+let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
+function loadPdfjs() {
+  if (!pdfjsPromise) {
+    pdfjsPromise = Promise.all([
+      import('pdfjs-dist'),
+      import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+    ]).then(([pdfjsLib, worker]) => {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = worker.default;
+      return pdfjsLib;
+    });
+    // Un errore di rete non deve restare in cache per sempre.
+    pdfjsPromise.catch(() => { pdfjsPromise = null; });
+  }
+  return pdfjsPromise;
 }
 
 export type TransactionKind = 'expense' | 'income';
@@ -810,6 +824,7 @@ export async function parsePdfBuffer(
   arrayBuffer: ArrayBuffer,
   defaultAccount: string = 'Estratto Conto PDF'
 ): Promise<SmartParseResult> {
+  const pdfjsLib = await loadPdfjs();
   const loadingTask = pdfjsLib.getDocument({
     data: new Uint8Array(arrayBuffer),
     useSystemFonts: true,

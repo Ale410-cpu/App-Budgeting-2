@@ -26,6 +26,10 @@ contextBridge.exposeInMainWorld('budgetApp', {
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   scanReceipt: () => ipcRenderer.invoke('app:scan-receipt'),
   linkPrimaryFile: () => ipcRenderer.invoke('app:link-primary-file'),
+  getBiometricStatus: () => ipcRenderer.invoke('app:biometric-status'),
+  enableBiometricUnlock: (password) => ipcRenderer.invoke('app:biometric-enable', password),
+  unlockWithBiometrics: () => ipcRenderer.invoke('app:biometric-unlock'),
+  disableBiometricUnlock: () => ipcRenderer.invoke('app:biometric-disable'),
   onUpdateProgress: (callback) => {
     const listener = (_event, progress) => callback(progress);
     ipcRenderer.on('app:update-progress', listener);

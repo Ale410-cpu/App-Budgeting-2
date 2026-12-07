@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import PhotosUI
 import Security
 import UIKit
@@ -146,6 +147,10 @@ final class BudgetBridge: NSObject, WKScriptMessageHandler, UIDocumentPickerDele
         unlinkPrimaryFile: function () { return call('unlinkPrimaryFile'); },
         linkPrimaryFile: function () { return call('linkPrimaryFile'); },
         reloadPrimaryFile: function () { return call('reloadPrimaryFile'); },
+        getBiometricStatus: function () { return call('getBiometricStatus'); },
+        enableBiometricUnlock: function (password) { return call('enableBiometricUnlock', password); },
+        unlockWithBiometrics: function () { return call('unlockWithBiometrics'); },
+        disableBiometricUnlock: function () { return call('disableBiometricUnlock'); },
         onUpdateProgress: subscribe('updateProgress'),
         onDataUpdatedOnDisk: subscribe('dataUpdatedOnDisk')
       };
@@ -217,6 +222,14 @@ final class BudgetBridge: NSObject, WKScriptMessageHandler, UIDocumentPickerDele
             primaryStore.unlink()
             stopPrimaryWatching()
             reply(id, value: ["success": true])
+        case "getBiometricStatus":
+            reply(id, value: biometricStatus())
+        case "enableBiometricUnlock":
+            enableBiometricUnlock(args, replyTo: id)
+        case "unlockWithBiometrics":
+            unlockWithBiometrics(replyTo: id)
+        case "disableBiometricUnlock":
+            reply(id, value: disableBiometricUnlock())
         case "console":
             if let payload = args as? [String: Any],
                let level = payload["level"] as? String,
@@ -508,6 +521,11 @@ final class BudgetBridge: NSObject, WKScriptMessageHandler, UIDocumentPickerDele
     /// Un payload senza movimenti ne' asset non va salvato: ruoterebbe via le copie buone.
     private static func payloadHasUserData(_ payload: Any) -> Bool {
         guard let dictionary = payload as? [String: Any] else { return false }
+        // File cifrato con la password dell'utente: il contenuto non e'
+        // leggibile qui, ma contiene dati e va salvato nei backup.
+        if dictionary["format"] as? String == "budget-app-encrypted", dictionary["data"] is String {
+            return true
+        }
         let txs = (dictionary["transactions"] as? [Any])?.count ?? 0
         let assets = (dictionary["assets"] as? [Any])?.count ?? 0
         return txs + assets > 0
@@ -1364,3 +1382,138 @@ final class BudgetBridge: NSObject, WKScriptMessageHandler, UIDocumentPickerDele
         ]
     }
 }
+
+// MARK: - Sblocco con Face ID / Touch ID
+
+/// Se l'app è protetta da password, la password può essere conservata nel
+/// Portachiavi protetta dalla biometria (`.biometryCurrentSet`): iOS la
+/// restituisce solo dopo Face ID / Touch ID, solo su questo dispositivo e solo
+/// se il telefono ha un codice. Se cambiano i volti o le impronte registrati
+/// l'elemento diventa inutilizzabile e la password va reinserita a mano.
+extension BudgetBridge {
+    private static let biometricService = "com.budgeting.macapp.data-unlock"
+    private static let biometricAccount = "data-file-password"
+
+    private func biometricBaseQuery() -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: BudgetBridge.biometricService,
+            kSecAttrAccount as String: BudgetBridge.biometricAccount,
+        ]
+    }
+
+    private static func biometryKind(_ context: LAContext) -> String {
+        switch context.biometryType {
+        case .faceID: return "faceid"
+        case .touchID: return "touchid"
+        default:
+            if #available(iOS 17.0, *), context.biometryType == .opticID { return "opticid" }
+            return "none"
+        }
+    }
+
+    /// L'elemento esiste? Si controlla senza mostrare Face ID.
+    private func biometricItemExists() -> Bool {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        var query = biometricBaseQuery()
+        query[kSecUseAuthenticationContext as String] = context
+        query[kSecReturnAttributes as String] = true
+        let status = SecItemCopyMatching(query as CFDictionary, nil)
+        return status == errSecSuccess || status == errSecInteractionNotAllowed
+    }
+
+    func biometricStatus() -> [String: Any] {
+        let context = LAContext()
+        var error: NSError?
+        let available = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+        var result: [String: Any] = [
+            "available": available,
+            "kind": BudgetBridge.biometryKind(context),
+            "enrolled": available && biometricItemExists(),
+        ]
+        if !available {
+            result["reason"] = error?.localizedDescription ?? "Face ID / Touch ID non disponibile su questo dispositivo."
+        }
+        return result
+    }
+
+    func enableBiometricUnlock(_ args: Any?, replyTo id: String) {
+        guard let password = args as? String, !password.isEmpty, password.count <= 1024,
+              let secret = password.data(using: .utf8) else {
+            reply(id, value: ["success": false, "error": "Password non valida."])
+            return
+        }
+        let context = LAContext()
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
+                               localizedReason: "Attiva lo sblocco dei dati del budget") { ok, error in
+            guard ok else {
+                let canceled = (error as? LAError)?.code == .userCancel || (error as? LAError)?.code == .appCancel
+                self.reply(id, value: [
+                    "success": false,
+                    "canceled": canceled,
+                    "error": error?.localizedDescription ?? "Identificazione non riuscita.",
+                ])
+                return
+            }
+            var accessError: Unmanaged<CFError>?
+            guard let access = SecAccessControlCreateWithFlags(
+                nil,
+                kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+                .biometryCurrentSet,
+                &accessError
+            ) else {
+                self.reply(id, value: ["success": false, "error": "Impossibile proteggere la password con la biometria."])
+                return
+            }
+            SecItemDelete(self.biometricBaseQuery() as CFDictionary)
+            var item = self.biometricBaseQuery()
+            item[kSecValueData as String] = secret
+            item[kSecAttrAccessControl as String] = access
+            let status = SecItemAdd(item as CFDictionary, nil)
+            if status == errSecSuccess {
+                self.reply(id, value: ["success": true])
+            } else {
+                let message = SecCopyErrorMessageString(status, nil) as String? ?? "errore \(status)"
+                self.reply(id, value: ["success": false, "error": "Portachiavi: \(message)"])
+            }
+        }
+    }
+
+    func unlockWithBiometrics(replyTo id: String) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let context = LAContext()
+            context.localizedReason = "Sblocca i dati del budget"
+            var query = self.biometricBaseQuery()
+            query[kSecUseAuthenticationContext as String] = context
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            switch status {
+            case errSecSuccess:
+                if let data = item as? Data, let password = String(data: data, encoding: .utf8) {
+                    self.reply(id, value: ["success": true, "password": password])
+                } else {
+                    self.reply(id, value: ["success": false, "error": "Password salvata non leggibile."])
+                }
+            case errSecUserCanceled:
+                self.reply(id, value: ["success": false, "canceled": true, "error": "Identificazione annullata."])
+            case errSecItemNotFound:
+                self.reply(id, value: [
+                    "success": false,
+                    "error": "Sblocco biometrico non attivo (o volti/impronte registrati cambiati): inserisci la password e riattivalo.",
+                ])
+            default:
+                let message = SecCopyErrorMessageString(status, nil) as String? ?? "errore \(status)"
+                self.reply(id, value: ["success": false, "error": message])
+            }
+        }
+    }
+
+    func disableBiometricUnlock() -> [String: Any] {
+        let status = SecItemDelete(biometricBaseQuery() as CFDictionary)
+        return ["success": status == errSecSuccess || status == errSecItemNotFound]
+    }
+}
+

@@ -12,10 +12,9 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    rollupOptions: {
-      output: {
-        inlineDynamicImports: true,
-      },
-    },
+    // I componenti caricati con `import()` (import, scansione scontrini,
+    // simulazioni, Sankey, cashback, export Excel) diventano file separati
+    // in dist/assets: l'avvio scarica ed esegue solo il codice principale.
+    // La build iOS invece resta un unico file (vedi vite.config.ios.ts).
   },
 });

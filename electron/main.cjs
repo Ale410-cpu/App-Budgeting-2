@@ -3,7 +3,7 @@ const fs = require('fs');
 const https = require('https');
 const crypto = require('crypto');
 const child_process = require('child_process');
-const { app, BrowserWindow, ipcMain, nativeImage, shell, session, dialog, screen, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeImage, shell, session, dialog, screen, Notification, safeStorage, systemPreferences } = require('electron');
 const {
   showNativeNotification,
   probeNativeNotification,
@@ -687,6 +687,21 @@ function getAllCandidatePaths() {
   return Array.from(new Set(list));
 }
 
+/**
+ * File dati cifrato con la password dell'utente (vedi
+ * src/renderer/utils/dataEncryption.ts). Il processo principale non può
+ * leggerne il contenuto: lo tratta come un file con dati, da conservare e
+ * passare al renderer così com'è.
+ */
+function isEncryptedPayload(payload) {
+  return Boolean(
+    payload &&
+      typeof payload === 'object' &&
+      payload.format === 'budget-app-encrypted' &&
+      typeof payload.data === 'string'
+  );
+}
+
 function readValidBudgetJsonFile(filePath) {
   try {
     if (!filePath) return null;
@@ -697,6 +712,7 @@ function readValidBudgetJsonFile(filePath) {
     const raw = fs.readFileSync(filePath, 'utf-8');
     const parsed = JSON.parse(raw);
     const hasContent =
+      isEncryptedPayload(parsed) ||
       Array.isArray(parsed?.transactions) ||
       Array.isArray(parsed?.assets) ||
       Array.isArray(parsed?.budgetCategories) ||
@@ -1314,6 +1330,7 @@ function localTimeStamp(date = new Date()) {
 /** Un payload senza movimenti né asset non va salvato come backup: ruoterebbe via le copie buone. */
 function payloadHasUserData(payload) {
   if (!payload || typeof payload !== 'object') return false;
+  if (isEncryptedPayload(payload)) return true;
   const txs = Array.isArray(payload.transactions) ? payload.transactions.length : 0;
   const assets = Array.isArray(payload.assets) ? payload.assets.length : 0;
   return txs + assets > 0;
@@ -1858,6 +1875,7 @@ ipcMain.handle('app:use-icloud-data-location', async (event, currentData) => {
     if (
       existingICloud &&
       existingICloud.parsed &&
+      !isEncryptedPayload(currentData) &&
       (!currentData || (!Array.isArray(currentData.transactions) || currentData.transactions.length === 0))
     ) {
       dataToUse = existingICloud.parsed;
@@ -2613,3 +2631,96 @@ ipcMain.handle('app:set-launch-at-login', async (event, enabled) => {
   }
   return getLaunchAtLoginState();
 });
+
+// === SBLOCCO CON TOUCH ID ===
+//
+// Se l'app è protetta da password, l'utente può scegliere di sbloccarla con Touch ID.
+// La password viene conservata cifrata con `safeStorage` (la chiave sta nel
+// Portachiavi di macOS ed è legata a questa app) in un file nella cartella
+// dati dell'app, e viene restituita al renderer solo dopo che Touch ID ha
+// confermato l'utente. Non lascia mai il Mac e non finisce nel file dati.
+
+function getBiometricSecretPath() {
+  return path.join(app.getPath('userData'), 'touch-id-unlock.bin');
+}
+
+function biometricAvailability() {
+  if (process.platform !== 'darwin') return { available: false, reason: 'Touch ID è disponibile solo su Mac.' };
+  try {
+    if (!systemPreferences.canPromptTouchID()) {
+      return { available: false, reason: 'Touch ID non è disponibile o non è configurato su questo Mac.' };
+    }
+  } catch {
+    return { available: false, reason: 'Touch ID non è disponibile su questo Mac.' };
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    return { available: false, reason: 'Il Portachiavi di macOS non è disponibile.' };
+  }
+  return { available: true };
+}
+
+ipcMain.handle('app:biometric-status', (event) => {
+  if (!validateIpcSender(event)) throw new Error('Unauthorized IPC sender');
+  const availability = biometricAvailability();
+  return {
+    ...availability,
+    kind: availability.available ? 'touchid' : 'none',
+    enrolled: availability.available && fs.existsSync(getBiometricSecretPath()),
+  };
+});
+
+ipcMain.handle('app:biometric-enable', async (event, password) => {
+  if (!validateIpcSender(event)) throw new Error('Unauthorized IPC sender');
+  if (typeof password !== 'string' || !password || password.length > 1024) {
+    return { success: false, error: 'Password non valida.' };
+  }
+  const availability = biometricAvailability();
+  if (!availability.available) return { success: false, error: availability.reason };
+  try {
+    await systemPreferences.promptTouchID('attivare lo sblocco dei dati con Touch ID');
+  } catch {
+    return { success: false, canceled: true, error: 'Touch ID non confermato.' };
+  }
+  try {
+    const target = getBiometricSecretPath();
+    const tempPath = `${target}.tmp`;
+    await fs.promises.writeFile(tempPath, safeStorage.encryptString(password), { mode: 0o600 });
+    await fs.promises.rename(tempPath, target);
+    return { success: true };
+  } catch (error) {
+    return { success: false, error: `impossibile salvare la password nel Portachiavi (${error?.message || 'errore'})` };
+  }
+});
+
+ipcMain.handle('app:biometric-unlock', async (event) => {
+  if (!validateIpcSender(event)) throw new Error('Unauthorized IPC sender');
+  const availability = biometricAvailability();
+  if (!availability.available) return { success: false, error: availability.reason };
+  const target = getBiometricSecretPath();
+  if (!fs.existsSync(target)) return { success: false, error: 'Sblocco con Touch ID non attivo.' };
+  try {
+    await systemPreferences.promptTouchID('sbloccare i dati del budget');
+  } catch {
+    return { success: false, canceled: true, error: 'Touch ID non confermato.' };
+  }
+  try {
+    const password = safeStorage.decryptString(await fs.promises.readFile(target));
+    return { success: true, password };
+  } catch (error) {
+    // Il Portachiavi non restituisce più la chiave (per esempio dopo un
+    // aggiornamento firmato in modo diverso): la copia non serve più.
+    try { await fs.promises.unlink(target); } catch {}
+    return { success: false, error: 'la password salvata non è più leggibile: inseriscila a mano e riattiva Touch ID.' };
+  }
+});
+
+ipcMain.handle('app:biometric-disable', async (event) => {
+  if (!validateIpcSender(event)) throw new Error('Unauthorized IPC sender');
+  try {
+    await fs.promises.unlink(getBiometricSecretPath());
+  } catch (error) {
+    if (error?.code !== 'ENOENT') return { success: false, error: error?.message || 'errore' };
+  }
+  return { success: true };
+});
+

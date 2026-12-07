@@ -53,6 +53,24 @@ export interface BackupFileInfo {
   modifiedAt: number;
 }
 
+export type BiometricKind = 'touchid' | 'faceid' | 'opticid' | 'none';
+
+export interface BiometricStatus {
+  /** Il dispositivo ha la biometria configurata. */
+  available: boolean;
+  kind: BiometricKind;
+  /** Una password è già conservata per lo sblocco biometrico. */
+  enrolled: boolean;
+  reason?: string;
+}
+
+export interface BiometricResult {
+  success: boolean;
+  /** L'utente ha annullato la richiesta biometrica. */
+  canceled?: boolean;
+  error?: string;
+}
+
 export interface BudgetAppBridge {
   ping(): Promise<{
     ok: boolean;
@@ -182,6 +200,15 @@ export interface BudgetAppBridge {
    * Utile per prendere subito le modifiche fatte sull'altra piattaforma.
    */
   reloadPrimaryFile?: () => Promise<{ success: boolean; data?: any; error?: string }>;
+  /**
+   * Sblocco dell'app protetta da password con Touch ID (Mac) o Face ID / Touch ID
+   * (iPhone). La password è conservata dal sistema (Portachiavi) e torna al
+   * renderer solo dopo l'identificazione biometrica.
+   */
+  getBiometricStatus?: () => Promise<BiometricStatus>;
+  enableBiometricUnlock?: (password: string) => Promise<BiometricResult>;
+  unlockWithBiometrics?: () => Promise<BiometricResult & { password?: string }>;
+  disableBiometricUnlock?: () => Promise<{ success: boolean; error?: string }>;
   /** Stato di "Avvia all'accesso" (app avviata nascosta per le notifiche). */
   getLaunchAtLogin?: () => Promise<LaunchAtLoginState>;
   setLaunchAtLogin?: (enabled: boolean) => Promise<LaunchAtLoginState>;

@@ -1,2536 +1,94 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import * as XLSX from 'xlsx';
-import { Eye, EyeOff, Bell, BellRing, Smartphone, Laptop, X, Download, Upload, Save, ScanLine, LayoutDashboard, ArrowLeftRight, PieChart, BarChart3, MoreHorizontal, Plus, Wallet, Repeat, Calculator, Settings } from 'lucide-react';
-import { useIsMobile } from './utils/useMediaQuery';
-import { SankeyChart } from './components/SankeyChart';
-import { NetWorthHistoryChart } from './components/NetWorthHistoryChart';
-import { AssetAllocationPanel, isAssetBondEtf, isAssetEquityEtf } from './components/AssetAllocationPanel';
-import { SimulationsPage } from './components/SimulationsPage';
-import { ReimbursementSchedulePanel } from './components/ReimbursementSchedulePanel';
-import { CategoryTrendReport, MonthlyTrendChart, useMonthlyTrend } from './components/CategoryTrendReport';
-import { CashbackManager, type CashbackRule, type NewAssetPayload } from './components/CashbackManager';
-import { cashbackSettlement, estimateCashbackCredit, isTransferCategory } from './utils/cashback';
-import { computeAccountBalances, liquidityAt, reconciliationAdjustment } from './utils/accountBalances';
-import { buildTransferPair, createTransferId, expandWithTransferLegs, findTransferLegs, transferDescription, TRANSFER_CATEGORY, TRANSFER_SUBCATEGORY } from './utils/transfers';
-import { unmatchedDueDates } from './utils/pendingMovements';
-import { runDataHealthChecks, issuesToNotify, type HealthIssue } from './utils/dataHealth';
-import { UpdateModal } from './components/UpdateModal';
-import { ImportDataModal } from './components/ImportDataModal';
-import { ReceiptScanModal, type ReceiptDraft } from './components/ReceiptScanModal';
-import { AutocompleteInput } from './components/AutocompleteInput';
-import { NotificationModal } from './components/NotificationModal';
-import { AmountInput } from './components/AmountInput';
-import { DateInput } from './components/DateInput';
-import { parseAmountInput, parseAmountInputStrict, formatAmountInput } from './utils/amountInput';
+import { type FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, BellRing, Download, Eye, EyeOff, MoreHorizontal, Plus, Save, ScanLine, Settings, Upload, X } from 'lucide-react';
 import { APP_VERSION } from '../version';
-import {
-  checkAndTriggerFinancialAlerts,
-  checkTransactionReminder,
-  checkAndTriggerReimbursementAlerts,
-  sendReimbursementReceivedNotification,
-  sendAppNotification,
-  type AppNotification,
-  type ReimbursementAlertItem,
-} from './utils/notificationService';
+import { MOBILE_PRIMARY_SECTIONS, SECTION_ICONS, createBudgetSubcategoryDraft, createEmptyMortgageDraft, createEmptyRenegotiationDraft, createTransactionId, defaultAssetDraft, defaultBudgetDraft, defaultCashbackRules, defaultDraft, defaultSubscriptions, initialAssetTransactions, sections } from './appDefaults';
+import { type AccountUsage, AccountsManager, describeAccountUsage, emptyAccountUsage, totalAccountUsage } from './components/AccountsManager';
+import { AmountInput } from './components/AmountInput';
+import { AssetAllocationPanel, isAssetBondEtf, isAssetEquityEtf } from './components/AssetAllocationPanel';
+import { AutocompleteInput } from './components/AutocompleteInput';
+import { BudgetCategoryEditor } from './components/BudgetCategoryEditor';
+import type { CashbackRule, NewAssetPayload } from './components/CashbackManager';
+import { CategoryTrendReport, MonthlyTrendChart, useMonthlyTrend } from './components/CategoryTrendReport';
+import { DateInput } from './components/DateInput';
+import { MetricCard } from './components/MetricCard';
+import { NetWorthHistoryChart } from './components/NetWorthHistoryChart';
+import { NotificationModal } from './components/NotificationModal';
+import type { ReceiptDraft } from './components/ReceiptScanModal';
+import { ReimbursementSchedulePanel } from './components/ReimbursementSchedulePanel';
+import { SaveProblemBanner, SaveStatusIndicator } from './components/SaveStatusIndicator';
+import { TransactionEditor } from './components/TransactionEditor';
+import { UpdateModal } from './components/UpdateModal';
+import { type BackupFileInfo, type BiometricStatus, type DataFileInfo, type UpdateCheckResult, type UpdateProgress } from './global';
+import { ACCOUNT_INITIAL_CAPITALS_STORAGE_KEY, ACCOUNTS_STORAGE_KEY, ASSET_TX_STORAGE_KEY, CASHBACK_RULES_STORAGE_KEY, clearLocalDataCache, DATA_HEALTH_IGNORED_KEY, DATA_HEALTH_LAST_RUN_KEY, DATA_HEALTH_NOTIFIED_KEY, DATA_HEALTH_NOTIFY_KEY, HIDE_NUMBERS_STORAGE_KEY, loadStoredAssets, loadStoredBudgetCategories, loadStoredTransactionOrder, loadStoredTransactions, loadStoredValue, mergeDuplicateCategories, MORTGAGE_STORAGE_KEY, OPENING_CASH_STORAGE_KEY, OPENING_DATE_STORAGE_KEY, OPENING_NET_WORTH_STORAGE_KEY, PAC_STORAGE_KEY, purgeLegacyGithubToken, RECURRING_TX_STORAGE_KEY, safeJsonParse, SUBSCRIPTION_STORAGE_KEY, writeLocalDataCache } from './storage/localCache';
+import { FULL_DATA_SNAPSHOT_STORAGE_KEY, LINKED_FILE_INFO_STORAGE_KEY, loadFromPersistentIdb, saveToPersistentIdb } from './storage/persistentIdb';
+import { type Asset, type AssetDraft, type AssetTransaction, type AssetTransactionDraft, type AssetTransactionKind, type BudgetCategory, type BudgetCategoryDraft, type BudgetSubcategoryDraft, type ManualPostEntry, type Mortgage, type MortgageRenegotiation, type PAC, type PendingMovement, type PortfolioPoint, type RecurringFrequency, type RecurringTransaction, type ReimbursementInfo, type ReimbursementStatus, type SaveBlock, type SaveStatus, type SectionId, type Subscription, type Transaction, type TransactionBulkDraft, type TransactionDraft, type TransactionKind } from './types';
+import { computeAccountBalances, liquidityAt, reconciliationAdjustment } from './utils/accountBalances';
+import { type Account, accountKey, applyLegacyInitialCapitals, canonicalNameMap, createAccountId, normalizeAccountField, registerMissingAccounts, replaceAccountField, sanitizeAccounts } from './utils/accounts';
+import { formatAmountInput, parseAmountInput, parseAmountInputStrict } from './utils/amountInput';
 import { computeAssetPerformance } from './utils/assetFinancials';
-import { simulateMortgageTimeline, type AmortizationType } from './utils/financeSim';
+import { cashbackSettlement, estimateCashbackCredit, isTransferCategory } from './utils/cashback';
+import { type HealthIssue, issuesToNotify, runDataHealthChecks } from './utils/dataHealth';
+import { CURRENT_SCHEMA_VERSION, migrateUserData, payloadHasUserData } from './utils/dataSchema';
+import { validateUserData } from './utils/dataValidation';
+import { decryptWithPassword, isEncryptedEnvelope, type EncryptedEnvelope, WrongPasswordError } from './utils/dataEncryption';
+import { type AppLockConfig, createAppLock, isAppLockSupported, parseAppLock, verifyAppLockPassword } from './utils/appLock';
+import { AppLockScreen, AppLockSettingsPanel, LegacyDecryptDialog } from './components/AppLockDialogs';
 import { saveGeneratedFile } from './utils/fileSave';
-import type { ParsedTransaction } from './utils/smartFileParser';
-import type { BackupFileInfo, DataFileInfo, UpdateCheckResult, UpdateProgress } from './global';
+import { type AmortizationType, simulateMortgageTimeline } from './utils/financeSim';
+import { adjustColorBrightness, describeBackupName, describeError, formatAssetKindLabel, formatCategoryPath, formatDisplayDate, formatEuro, formatEuroCompact, formatKindLabel, formatPortfolioLabel, formatSignedEuro, formatTickerCurrency, getDonutSlicePath, setGlobalHideNumbers } from './utils/formatters';
 import { formatNumber } from './utils/italianNumber';
 import { roundMoney } from './utils/money';
-import { CURRENT_SCHEMA_VERSION, migrateUserData, payloadHasUserData } from './utils/dataSchema';
-import {
-  type Account,
-  accountKey,
-  createAccountId,
-  applyLegacyInitialCapitals,
-  canonicalNameMap,
-  normalizeAccountField,
-  registerMissingAccounts,
-  replaceAccountField,
-  sanitizeAccounts,
-} from './utils/accounts';
-import { SaveProblemBanner, SaveStatusIndicator } from './components/SaveStatusIndicator';
-import { AccountsManager, type AccountUsage, describeAccountUsage, emptyAccountUsage, totalAccountUsage } from './components/AccountsManager';
+import { type AppNotification, type ReimbursementAlertItem, checkAndTriggerFinancialAlerts, checkAndTriggerReimbursementAlerts, checkTransactionReminder, sendAppNotification, sendReimbursementReceivedNotification } from './utils/notificationService';
+import { unmatchedDueDates } from './utils/pendingMovements';
+import { getDueDatesForMortgage, getDueDatesForPAC, getDueDatesForRecurring, getMonthStartIso, getPresetDateRange, getTodayIso, mortgageToTimelineInput } from './utils/recurringSchedule';
+import { type ParsedTransaction } from './utils/smartFileParser';
+import { TRANSFER_CATEGORY, TRANSFER_SUBCATEGORY, buildTransferPair, createTransferId, expandWithTransferLegs, findTransferLegs, summarizeTransactions, transferDescription } from './utils/transfers';
+import { ACCENT_COLOR_REGEX, DATA_IMAGE_PREFIX_REGEX, MAX_CUSTOM_LOGO_LENGTH, isAllowedUpdateUrl, isHttpUrl, sanitizeMetaString } from './utils/urlSafety';
+import { useIsMobile } from './utils/useMediaQuery';
 
-const LINKED_FILE_INFO_STORAGE_KEY = 'budget_linked_datafile_info_v1';
-const FULL_DATA_SNAPSHOT_STORAGE_KEY = 'budget_full_user_data_snapshot_v1';
-const PERSISTENT_IDB_NAME = 'BudgetAppPersistentDB';
-const PERSISTENT_IDB_STORE = 'app_state';
+// Componenti pesanti caricati solo quando vengono aperti: l'avvio non deve
+// scaricare né eseguire xlsx, pdf.js, jszip o i calcolatori delle simulazioni.
+const SimulationsPage = lazy(() => import('./components/SimulationsPage').then((m) => ({ default: m.SimulationsPage })));
+const SankeyChart = lazy(() => import('./components/SankeyChart').then((m) => ({ default: m.SankeyChart })));
+const CashbackManager = lazy(() => import('./components/CashbackManager').then((m) => ({ default: m.CashbackManager })));
+const ImportDataModal = lazy(() => import('./components/ImportDataModal').then((m) => ({ default: m.ImportDataModal })));
+const ReceiptScanModal = lazy(() => import('./components/ReceiptScanModal').then((m) => ({ default: m.ReceiptScanModal })));
 
-/** Salva un valore in IndexedDB. Risolve `true` solo se la scrittura è andata a buon fine. */
-function saveToPersistentIdb(key: string, value: any): Promise<boolean> {
-  return new Promise((resolve) => {
-    try {
-      if (typeof window === 'undefined' || !window.indexedDB) {
-        resolve(false);
-        return;
-      }
-      const req = window.indexedDB.open(PERSISTENT_IDB_NAME, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(PERSISTENT_IDB_STORE)) {
-          db.createObjectStore(PERSISTENT_IDB_STORE);
-        }
-      };
-      req.onsuccess = () => {
-        try {
-          const db = req.result;
-          const tx = db.transaction(PERSISTENT_IDB_STORE, 'readwrite');
-          tx.objectStore(PERSISTENT_IDB_STORE).put(value, key);
-          tx.oncomplete = () => {
-            db.close();
-            resolve(true);
-          };
-          tx.onerror = () => {
-            db.close();
-            resolve(false);
-          };
-          tx.onabort = () => {
-            db.close();
-            resolve(false);
-          };
-        } catch {
-          resolve(false);
-        }
-      };
-      req.onerror = () => resolve(false);
-    } catch {
-      resolve(false);
-    }
-  });
-}
-
-function loadFromPersistentIdb<T>(key: string): Promise<T | null> {
-  return new Promise((resolve) => {
-    try {
-      if (typeof window === 'undefined' || !window.indexedDB) {
-        resolve(null);
-        return;
-      }
-      const req = window.indexedDB.open(PERSISTENT_IDB_NAME, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(PERSISTENT_IDB_STORE)) {
-          db.createObjectStore(PERSISTENT_IDB_STORE);
-        }
-      };
-      req.onsuccess = () => {
-        try {
-          const db = req.result;
-          const tx = db.transaction(PERSISTENT_IDB_STORE, 'readonly');
-          const getReq = tx.objectStore(PERSISTENT_IDB_STORE).get(key);
-          getReq.onsuccess = () => {
-            const res = getReq.result !== undefined ? (getReq.result as T) : null;
-            db.close();
-            resolve(res);
-          };
-          getReq.onerror = () => {
-            db.close();
-            resolve(null);
-          };
-        } catch {
-          resolve(null);
-        }
-      };
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
-}
-
-type TransactionKind = 'expense' | 'income';
-
-type Transaction = {
-  id: string;
-  createdAt: number;
-  date: string;
-  merchant: string;
-  category: string;
-  subcategory: string;
-  account: string;
-  amount: number;
-  kind: TransactionKind;
-  note: string;
-  needsReimbursement?: boolean;
-  reimbursementDueDate?: string;
-  reimbursesTransactionId?: string;
-  /** Giroconto: le due righe (uscita e entrata) condividono questo id. */
-  transferId?: string;
-};
-
-type TransactionDraft = {
-  date: string;
-  merchant: string;
-  category: string;
-  subcategory: string;
-  account: string;
-  amount: string;
-  kind: TransactionKind;
-  note: string;
-  needsReimbursement: boolean;
-  reimbursementDueDate: string;
-  isReimbursement: boolean;
-  reimbursesTransactionId: string;
-  /** Giroconto: `account` è il conto di partenza, `transferToAccount` quello di arrivo. */
-  isTransfer: boolean;
-  transferToAccount: string;
-};
-
-type ReimbursementStatus = 'pending' | 'partial' | 'reimbursed';
-
-type ReimbursementInfo = {
-  totalReimbursed: number;
-  remainingAmount: number;
-  status: ReimbursementStatus;
-  refunds: Transaction[];
-};
-
-type TransactionBulkDraft = {
-  date: string;
-  category: string;
-  subcategory: string;
-  account: string;
-  kind: TransactionKind | '';
-  note: string;
-};
-
-type BudgetSubcategory = {
-  id: string;
-  name: string;
-  limit: number;
-  limitType?: 'fixed' | 'percentage';
-  limitPercent?: number;
-  note: string;
-};
-
-type BudgetCategory = {
-  id: string;
-  name: string;
-  limit: number;
-  limitType?: 'fixed' | 'percentage';
-  limitPercent?: number;
-  color: string;
-  note: string;
-  subcategories: BudgetSubcategory[];
-};
-
-type BudgetSubcategoryDraft = {
-  id: string;
-  name: string;
-  limit: string;
-  limitType: 'fixed' | 'percentage';
-  limitPercent: string;
-  note: string;
-};
-
-type BudgetCategoryDraft = {
-  name: string;
-  limit: string;
-  limitType: 'fixed' | 'percentage';
-  limitPercent: string;
-  color: string;
-  note: string;
-  subcategories: BudgetSubcategoryDraft[];
-};
-
-type AssetKind = string;
-
-type Asset = {
-  id: string;
-  name: string;
-  kind: AssetKind;
-  institution: string;
-  quantity: number;
-  unitValue: number;
-  note: string;
-  createdAt: number;
-  ticker?: string;
-  etfSubtype?: 'azionario' | 'obbligazionario';
-};
-
-type AssetDraft = {
-  name: string;
-  kind: AssetKind;
-  institution: string;
-  quantity: string;
-  unitValue: string;
-  note: string;
-  ticker: string;
-  etfSubtype: 'azionario' | 'obbligazionario' | '';
-};
-
-type AssetTransactionKind = 'buy' | 'sell';
-
-type AssetTransaction = {
-  id: string;
-  assetId: string;
-  date: string; // YYYY-MM-DD
-  kind: AssetTransactionKind;
-  quantity: number;
-  unitValue: number;
-  note: string;
-  createdAt: number;
-};
-
-type AssetTransactionDraft = {
-  date: string;
-  kind: AssetTransactionKind;
-  quantity: string;
-  unitValue: string;
-  note: string;
-};
-
-export type SubscriptionFrequency = 'monthly' | 'yearly' | 'quarterly' | 'semiannual';
-
-export type Subscription = {
-  id: string;
-  name: string;
-  amount: number;
-  frequency: SubscriptionFrequency;
-  category: string;
-  account: string;
-  nextRenewalDate: string;
-  status: 'active' | 'paused' | 'cancelled';
-  notes?: string;
-  createdAt: number;
-};
-
-type PortfolioPoint = {
-  label: string;
-  value: number;
-};
-
-type RecurringFrequency = 'weekly' | 'monthly' | 'custom_days';
-
-type RecurringTransaction = {
-  id: string;
-  merchant: string;
-  amount: number;
-  kind: TransactionKind;
-  category: string;
-  subcategory: string;
-  account: string;
-  frequency: RecurringFrequency;
-  dayOfMonth?: number; // 1-31
-  dayOfWeek?: number; // 0-6
-  intervalDays?: number;
-  startDate: string; // YYYY-MM-DD
-  note: string;
-  isActive: boolean;
-  createdAt: number;
-  autoPost?: boolean;
-  lastPostedDate?: string; // YYYY-MM-DD of last auto post
-};
-
-type PAC = {
-  id: string;
-  name: string;
-  assetId: string;
-  amount: number;
-  dayOfMonth: number;
-  startDate: string; // YYYY-MM-DD
-  isActive: boolean;
-  createdAt: number;
-  autoPost?: boolean;
-  account?: string;
-  category?: string;
-  subcategory?: string;
-  lastPostedDate?: string;
-  createAssetTransaction?: boolean;
-};
-
-type MortgageRenegotiation = {
-  id: string;
-  date: string; // YYYY-MM-DD data di applicazione della rinegoziazione
-  newAnnualRatePercent: number;
-  newRemainingYears: number;
-  costs: number; // spese sostenute per la rinegoziazione
-  notes: string;
-  createdAt: number;
-};
-
-type Mortgage = {
-  id: string;
-  name: string;
-  bank: string;
-  principal: number; // capitale inizialmente erogato
-  startDate: string; // YYYY-MM-DD data di erogazione / inizio piano
-  years: number; // durata originaria in anni
-  annualRatePercent: number; // TAN annuo originario
-  type: AmortizationType; // 'french' (rata costante) | 'italian' (capitale costante)
-  installmentDay: number; // 1-31, giorno del mese della rata
-  account: string;
-  category: string;
-  subcategory: string;
-  extraMonthlyPayment: number; // versamento extra mensile (accelerazione estinzione)
-  initialCosts: number; // spese iniziali (notarile, imposte, perizia...)
-  isActive: boolean;
-  autoPost: boolean; // inserimento automatico delle rate
-  notes: string;
-  createdAt: number;
-  lastPostedDate?: string; // YYYY-MM-DD ultima rata registrata automaticamente
-  renegotiations: MortgageRenegotiation[];
-};
-
-type SectionId = 'dashboard' | 'transazioni' | 'budget' | 'report' | 'patrimonio' | 'attivita' | 'ricorrenti' | 'simulazioni' | 'impostazioni';
-
-type SectionConfig = {
-  id: SectionId;
-  label: string;
-  title: string;
-  description: string;
-};
-
-const STORAGE_KEY = 'budget-ledger-transactions-v1';
-const ORDER_STORAGE_KEY = 'budget-ledger-transactions-order-v1';
-const BUDGET_STORAGE_KEY = 'budget-ledger-budget-categories-v1';
-const ASSET_STORAGE_KEY = 'budget-ledger-assets-v1';
-const ASSET_TX_STORAGE_KEY = 'budget-ledger-asset-transactions-v1';
-const OPENING_CASH_STORAGE_KEY = 'budget-ledger-opening-cash-v1';
-const OPENING_NET_WORTH_STORAGE_KEY = 'budget-ledger-opening-net-worth-v1';
-const OPENING_DATE_STORAGE_KEY = 'budget-ledger-opening-date-v1';
-const RECURRING_TX_STORAGE_KEY = 'budget-ledger-recurring-transactions-v1';
-const PAC_STORAGE_KEY = 'budget-ledger-pac-v1';
-const MORTGAGE_STORAGE_KEY = 'budget-ledger-mortgages-v1';
-const SUBSCRIPTION_STORAGE_KEY = 'budget-ledger-subscriptions-v1';
-const ACCOUNT_INITIAL_CAPITALS_STORAGE_KEY = 'budget-ledger-account-initial-capitals-v1';
-const ACCOUNTS_STORAGE_KEY = 'budget-ledger-accounts-v1';
-const DATA_HEALTH_IGNORED_KEY = 'budget-data-health-ignored-v1';
-const DATA_HEALTH_NOTIFIED_KEY = 'budget-data-health-notified-v1';
-const DATA_HEALTH_NOTIFY_KEY = 'budget-data-health-notify-v1';
-const DATA_HEALTH_LAST_RUN_KEY = 'budget-data-health-last-run-v1';
-const HIDE_NUMBERS_STORAGE_KEY = 'budget-ledger-hide-numbers-v1';
-const CASHBACK_RULES_STORAGE_KEY = 'budget-ledger-cashback-rules-v1';
-
-// === Aggiornamenti da GitHub ===
-// L'app non usa alcun token GitHub: gli aggiornamenti vengono cercati solo
-// su release **pubbliche** di una repository pubblica, senza autenticazione.
-const LEGACY_GITHUB_TOKEN_STORAGE_KEY = 'budget_github_token';
+/** Segnala, prima di leggere il file, che l'ultima volta l'app era protetta da password. */
+const APP_LOCK_HINT_STORAGE_KEY = 'budget-app-lock-hint';
 
 /**
- * Rimuove il token GitHub dalle vecchie installazioni.
- *
- * Nelle versioni precedenti il token poteva restare in chiaro in
- * `localStorage` (o dentro `user-data.json`): ora non serve più alcuna
- * credenziale, quindi viene semplicemente cancellato.
+ * Copia locale del blocco (solo il verificatore, già scritto in chiaro nel
+ * file): serve se all'avvio il file non si legge (spostato, iCloud non
+ * pronto, errore), perché l'app mostrerebbe la cache locale senza blocco.
  */
-function purgeLegacyGithubToken(): void {
+function readLockHint(): AppLockConfig | null {
   try {
-    window.localStorage.removeItem(LEGACY_GITHUB_TOKEN_STORAGE_KEY);
+    const raw = localStorage.getItem(APP_LOCK_HINT_STORAGE_KEY);
+    return raw ? parseAppLock(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberLockHint(lock: AppLockConfig | null) {
+  try {
+    if (lock) localStorage.setItem(APP_LOCK_HINT_STORAGE_KEY, JSON.stringify(lock));
+    else localStorage.removeItem(APP_LOCK_HINT_STORAGE_KEY);
   } catch {}
 }
 
-/**
- * Copia locale dei dati in `localStorage`, divisa per entità.
- *
- * Non è la fonte dei dati: serve solo a mostrare subito l'ultimo stato
- * all'avvio, prima che il file principale sia letto. Si scrive in un unico
- * punto (il salvataggio automatico) dallo stesso payload che finisce nel
- * file, così copia locale e file non possono divergere.
- *
- * Restituisce `false` se lo spazio di `localStorage` è esaurito.
- */
-function writeLocalDataCache(payload: Record<string, unknown>): boolean {
-  const entries: Array<[string, unknown]> = [
-    [STORAGE_KEY, payload.transactions],
-    [ORDER_STORAGE_KEY, payload.transactionOrder],
-    [BUDGET_STORAGE_KEY, payload.budgetCategories],
-    [ASSET_STORAGE_KEY, payload.assets],
-    [OPENING_CASH_STORAGE_KEY, payload.openingCash],
-    [OPENING_NET_WORTH_STORAGE_KEY, payload.openingNetWorth],
-    [OPENING_DATE_STORAGE_KEY, payload.openingDate],
-    [ASSET_TX_STORAGE_KEY, payload.assetTransactions],
-    [RECURRING_TX_STORAGE_KEY, payload.recurringTransactions],
-    [PAC_STORAGE_KEY, payload.pianiAccumulo],
-    [MORTGAGE_STORAGE_KEY, payload.mortgages],
-    [CASHBACK_RULES_STORAGE_KEY, payload.cashbackRules],
-    [SUBSCRIPTION_STORAGE_KEY, payload.subscriptions],
-    [ACCOUNTS_STORAGE_KEY, payload.accounts],
-    [ACCOUNT_INITIAL_CAPITALS_STORAGE_KEY, payload.accountInitialCapitals],
-    [HIDE_NUMBERS_STORAGE_KEY, payload.hideNumbers],
-  ];
-  let ok = true;
-  for (const [key, value] of entries) {
-    if (value === undefined) continue;
-    try {
-      window.localStorage.setItem(key, JSON.stringify(value));
-    } catch {
-      ok = false;
-    }
-  }
-  return ok;
-}
-
-/** Messaggio leggibile da un errore qualsiasi. */
-function describeError(err: unknown, fallback = 'errore sconosciuto'): string {
-  if (err instanceof Error && err.message) return err.message;
-  if (typeof err === 'string' && err.trim()) return err;
-  return fallback;
-}
-
-type SaveStatus = 'idle' | 'saving' | 'saved' | 'error' | 'blocked';
-
-/** Perché il salvataggio automatico è sospeso. */
-type SaveBlock = {
-  /** `newer-schema`: file scritto da una versione più recente; `load-error`: file non leggibile. */
-  kind: 'newer-schema' | 'load-error';
-  message: string;
+/** File cifrato da una versione precedente, in attesa della password. */
+type UnlockRequest = {
+  envelope: EncryptedEnvelope;
+  /** Descrizione leggibile della provenienza ("file user-data.json principale", "backup del …"). */
+  source: string;
+  /** true se il file arriva da un'azione dell'utente (backup, import) e si può rinunciare ad aprirlo. */
+  cancellable: boolean;
 };
 
-const defaultCashbackRules: CashbackRule[] = [
-  {
-    id: 'cb-default-trade-republic',
-    name: 'Trade Republic Saveback',
-    account: 'Trade Republic',
-    percentage: 1.0,
-    destination: 'asset',
-    investmentDayOfMonth: 2,
-    monthlyCap: 15,
-    isActive: true,
-    notes: '1% Saveback investito il 2 del mese su ETF o azioni (massimale 15€/mese)',
-    createdAt: Date.now() - 30 * 86400000,
-  }
-];
-
-const defaultSubscriptions: Subscription[] = [
-  {
-    id: 'sub-netflix',
-    name: 'Netflix',
-    amount: 17.99,
-    frequency: 'monthly',
-    category: 'Abbonamenti',
-    account: 'Conto principale',
-    nextRenewalDate: getTodayIso(),
-    status: 'active',
-    notes: 'Piano Premium 4K',
-    createdAt: Date.now() - 30 * 86400000,
-  },
-  {
-    id: 'sub-spotify',
-    name: 'Spotify Family',
-    amount: 17.99,
-    frequency: 'monthly',
-    category: 'Abbonamenti',
-    account: 'Conto principale',
-    nextRenewalDate: getTodayIso(),
-    status: 'active',
-    notes: 'Streaming musicale illimitato',
-    createdAt: Date.now() - 25 * 86400000,
-  },
-  {
-    id: 'sub-prime',
-    name: 'Amazon Prime',
-    amount: 49.90,
-    frequency: 'yearly',
-    category: 'Abbonamenti',
-    account: 'Conto principale',
-    nextRenewalDate: '2026-11-15',
-    status: 'active',
-    notes: 'Spedizioni e Prime Video',
-    createdAt: Date.now() - 100 * 86400000,
-  },
-  {
-    id: 'sub-icloud',
-    name: 'iCloud 200GB',
-    amount: 2.99,
-    frequency: 'monthly',
-    category: 'Abbonamenti',
-    account: 'Conto principale',
-    nextRenewalDate: getTodayIso(),
-    status: 'active',
-    notes: 'Backup foto e documenti',
-    createdAt: Date.now() - 40 * 86400000,
-  },
-];
-
-const sections: SectionConfig[] = [
-  {
-    id: 'dashboard',
-    label: 'Panoramica',
-    title: 'Panoramica',
-    description: '',
-  },
-  {
-    id: 'transazioni',
-    label: 'Transazioni',
-    title: 'Transazioni',
-    description: '',
-  },
-  {
-    id: 'budget',
-    label: 'Budget',
-    title: 'Budget per categoria',
-    description: '',
-  },
-  {
-    id: 'attivita',
-    label: 'Asset',
-    title: 'Asset e strumenti finanziari',
-    description: '',
-  },
-  {
-    id: 'ricorrenti',
-    label: 'Ricorrenti, PAC, Mutui & Cashback',
-    title: 'Transazioni Ricorrenti, PAC, Mutui & Cashback',
-    description: 'Pianifica entrate/uscite periodiche, Piani di Accumulo Capitale (PAC), mutui con rinegoziazioni e regole di Cashback & Saveback automatico.',
-  },
-  {
-    id: 'report',
-    label: 'Report & Patrimonio',
-    title: 'Report, Patrimonio & Analisi',
-    description: 'Quadro patrimoniale, bilancio dei flussi e asset allocation.',
-  },
-  {
-    id: 'simulazioni',
-    label: 'Simulazioni',
-    title: 'Simulazioni',
-    description: 'Proietta la crescita del capitale (interesse composto), il percorso verso l’indipendenza finanziaria (FIRE) e i costi di un mutuo.',
-  },
-  {
-    id: 'impostazioni',
-    label: 'Impostazioni',
-    title: 'Impostazioni dell’app',
-    description: 'Controlla i parametri di archiviazione, formato Excel e comportamento generale.',
-  },
-];
-
-const MOBILE_PRIMARY_SECTIONS: SectionId[] = ['dashboard', 'transazioni', 'budget', 'report'];
-
-const SECTION_ICONS: Record<SectionId, typeof LayoutDashboard> = {
-  dashboard: LayoutDashboard,
-  transazioni: ArrowLeftRight,
-  budget: PieChart,
-  attivita: Wallet,
-  ricorrenti: Repeat,
-  report: BarChart3,
-  patrimonio: BarChart3,
-  simulazioni: Calculator,
-  impostazioni: Settings,
-};
-
-const initialBudgetCategories: BudgetCategory[] = [];
-
-const initialAssets: Asset[] = [];
-
-const initialAssetTransactions: AssetTransaction[] = [];
-
-const initialTransactions: Transaction[] = [];
-
-function createTransactionId() {
-  return `tx-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
-}
-
-function getTodayIso() {
-  // Data locale (non UTC): evita il classico off-by-one di notte.
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-}
-
-function getDueDatesForRecurring(tx: RecurringTransaction, todayStr: string): string[] {
-  const dueDates: string[] = [];
-  const startRef = tx.lastPostedDate || tx.startDate;
-  
-  if (startRef > todayStr) return [];
-
-  // Helper to parse date
-  const parseDate = (dStr: string) => {
-    const parts = dStr.split('-');
-    return new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-  };
-
-  const formatDate = (date: Date) => {
-    const y = date.getFullYear();
-    const m = String(date.getMonth() + 1).padStart(2, '0');
-    const d = String(date.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  };
-
-  const startRefDate = parseDate(startRef);
-  const todayDate = parseDate(todayStr);
-
-  if (tx.frequency === 'monthly') {
-    // Generate potential monthly dates from startRef's month/year to today's month/year
-    const startYear = startRefDate.getFullYear();
-    const startMonth = startRefDate.getMonth();
-    const endYear = todayDate.getFullYear();
-    const endMonth = todayDate.getMonth();
-
-    const dom = tx.dayOfMonth || 1;
-
-    let currentYear = startYear;
-    let currentMonth = startMonth;
-
-    while (currentYear < endYear || (currentYear === endYear && currentMonth <= endMonth)) {
-      // Find date for dom in currentYear & currentMonth
-      const daysInM = new Date(currentYear, currentMonth + 1, 0).getDate();
-      const actualDom = Math.min(dom, daysInM);
-      const occurrenceDate = new Date(currentYear, currentMonth, actualDom);
-      const occurrenceStr = formatDate(occurrenceDate);
-
-      // Verify bounds
-      if (occurrenceStr >= tx.startDate && occurrenceStr <= todayStr) {
-        if (!tx.lastPostedDate || occurrenceStr > tx.lastPostedDate) {
-          dueDates.push(occurrenceStr);
-        }
-      }
-
-      currentMonth++;
-      if (currentMonth > 11) {
-        currentMonth = 0;
-        currentYear++;
-      }
-    }
-  } else if (tx.frequency === 'weekly') {
-    const targetDow = tx.dayOfWeek !== undefined ? tx.dayOfWeek : 1; // 0 Sunday, 1 Monday...
-    // Step from startRefDate to todayDate
-    const current = new Date(startRefDate);
-    const limitDays = 365;
-    let count = 0;
-    while (current <= todayDate && count < limitDays) {
-      const occurrenceStr = formatDate(current);
-      if (current.getDay() === targetDow) {
-        if (occurrenceStr >= tx.startDate && occurrenceStr <= todayStr) {
-          if (!tx.lastPostedDate || occurrenceStr > tx.lastPostedDate) {
-            dueDates.push(occurrenceStr);
-          }
-        }
-      }
-      current.setDate(current.getDate() + 1);
-      count++;
-    }
-  } else if (tx.frequency === 'custom_days') {
-    const interval = tx.intervalDays || 15;
-    const current = parseDate(tx.startDate);
-    
-    let count = 0;
-    while (count < 100) {
-      current.setDate(current.getDate() + interval);
-      const occurrenceStr = formatDate(current);
-      if (occurrenceStr > todayStr) break;
-
-      if (occurrenceStr >= tx.startDate && occurrenceStr <= todayStr) {
-        if (!tx.lastPostedDate || occurrenceStr > tx.lastPostedDate) {
-          dueDates.push(occurrenceStr);
-        }
-      }
-      count++;
-    }
-  }
-
-  const uniqueSorted = Array.from(new Set(dueDates)).sort();
-  return uniqueSorted.slice(0, 10);
-}
-
-function getDueDatesForPAC(pac: PAC, todayStr: string): string[] {
-  const dueDates: string[] = [];
-  const startRef = pac.lastPostedDate || pac.startDate;
-  
-  if (startRef > todayStr) return [];
-
-  const parseDate = (dStr: string) => {
-    const parts = dStr.split('-');
-    return new Date(parseInt(parts[0], 10), parseInt(parts[1], 10) - 1, parseInt(parts[2], 10));
-  };
-
-  const formatDate = (date: Date) => {
-    const y = date.getFullYear();
-    const m = String(date.getMonth() + 1).padStart(2, '0');
-    const d = String(date.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
-  };
-
-  const startRefDate = parseDate(startRef);
-  const todayDate = parseDate(todayStr);
-
-  const startYear = startRefDate.getFullYear();
-  const startMonth = startRefDate.getMonth();
-  const endYear = todayDate.getFullYear();
-  const endMonth = todayDate.getMonth();
-
-  const dom = pac.dayOfMonth || 1;
-
-  let currentYear = startYear;
-  let currentMonth = startMonth;
-
-  while (currentYear < endYear || (currentYear === endYear && currentMonth <= endMonth)) {
-    const daysInM = new Date(currentYear, currentMonth + 1, 0).getDate();
-    const actualDom = Math.min(dom, daysInM);
-    const occurrenceDate = new Date(currentYear, currentMonth, actualDom);
-    const occurrenceStr = formatDate(occurrenceDate);
-
-    if (occurrenceStr >= pac.startDate && occurrenceStr <= todayStr) {
-      if (!pac.lastPostedDate || occurrenceStr > pac.lastPostedDate) {
-        dueDates.push(occurrenceStr);
-      }
-    }
-
-    currentMonth++;
-    if (currentMonth > 11) {
-      currentMonth = 0;
-      currentYear++;
-    }
-  }
-
-  const uniqueSorted = Array.from(new Set(dueDates)).sort();
-  return uniqueSorted.slice(0, 12);
-}
-
-/** Trasforma un mutuo salvato nell'input della simulazione della timeline (mutuo + rinegoziazioni come fasi). */
-function mortgageToTimelineInput(m: Mortgage) {
-  return {
-    principal: m.principal,
-    years: m.years,
-    annualRatePercent: m.annualRatePercent,
-    type: m.type,
-    startDate: m.startDate,
-    installmentDay: m.installmentDay,
-    extraMonthlyPayment: m.extraMonthlyPayment,
-    renegotiations: (m.renegotiations || [])
-      .slice()
-      .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt)
-      .map((r) => ({
-        date: r.date,
-        annualRatePercent: r.newAnnualRatePercent,
-        remainingYears: r.newRemainingYears,
-      })),
-  };
-}
-
-/** Date delle rate di un mutuo ancora da registrare (dall'ultimo posting fino a oggi). */
-function getDueDatesForMortgage(m: Mortgage, todayStr: string): string[] {
-  if (!m.isActive) return [];
-  const sim = simulateMortgageTimeline(mortgageToTimelineInput(m));
-  const startRef = m.lastPostedDate || m.startDate;
-  return sim.rows
-    .filter((r) => r.date > startRef && r.date <= todayStr)
-    .map((r) => r.date)
-    .slice(0, 12);
-}
-
-/** Movimento scaduto da registrare a mano: date da inserire e data fino a cui considerarlo gestito. */
-type ManualPostEntry = { dates: string[]; advanceTo: string };
-
-type PendingMovement = {
-  key: string;
-  source: 'recurring' | 'pac' | 'mortgage' | 'cashback';
-  sourceId: string;
-  name: string;
-  account: string;
-  kind: 'expense' | 'income';
-  dates: string[];
-  total: number;
-  advanceTo: string;
-};
-
-function createEmptyMortgageDraft() {
-  return {
-    name: '',
-    bank: '',
-    principal: '',
-    startDate: getTodayIso(),
-    years: '25',
-    annualRatePercent: '3,50',
-    type: 'french' as AmortizationType,
-    installmentDay: '1',
-    account: '',
-    category: 'Casa',
-    subcategory: 'Rata mutuo',
-    extraMonthlyPayment: '',
-    initialCosts: '',
-    notes: '',
-    autoPost: true,
-  };
-}
-
-function createEmptyRenegotiationDraft() {
-  return {
-    date: getTodayIso(),
-    newAnnualRatePercent: '',
-    newRemainingYears: '',
-    costs: '',
-    recordCosts: true,
-    notes: '',
-  };
-}
-
-function getMonthStartIso() {
-  const today = new Date();
-  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-  return monthStart.toISOString().slice(0, 10);
-}
-
-function getPresetDateRange(preset: string): { start: string; end: string } {
-  const today = new Date();
-  const format = (d: Date) => {
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    return `${yyyy}-${mm}-${dd}`;
-  };
-
-  switch (preset) {
-    case 'today': {
-      const t = format(today);
-      return { start: t, end: t };
-    }
-    case 'last7': {
-      const past = new Date(today);
-      past.setDate(past.getDate() - 6);
-      return { start: format(past), end: format(today) };
-    }
-    case 'last30': {
-      const past = new Date(today);
-      past.setDate(past.getDate() - 29);
-      return { start: format(past), end: format(today) };
-    }
-    case 'thisMonth': {
-      const first = new Date(today.getFullYear(), today.getMonth(), 1);
-      const last = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-      return { start: format(first), end: format(last) };
-    }
-    case 'lastMonth': {
-      const first = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-      const last = new Date(today.getFullYear(), today.getMonth(), 0);
-      return { start: format(first), end: format(last) };
-    }
-    case 'thisYear': {
-      const first = new Date(today.getFullYear(), 0, 1);
-      const last = new Date(today.getFullYear(), 11, 31);
-      return { start: format(first), end: format(last) };
-    }
-    case 'lastYear': {
-      const first = new Date(today.getFullYear() - 1, 0, 1);
-      const last = new Date(today.getFullYear() - 1, 11, 31);
-      return { start: format(first), end: format(last) };
-    }
-    case 'all':
-    default:
-      return { start: '', end: '' };
-  }
-}
-
-
-// Cached instances of Intl formatters for extreme speed and memory efficiency
-const euroFormatter = new Intl.NumberFormat('it-IT', {
-  minimumFractionDigits: 2,
-  maximumFractionDigits: 2,
-});
-
-const compactFormatter = new Intl.NumberFormat('it-IT', {
-  maximumFractionDigits: 1,
-});
-
-// Formato gg/mm/aaaa (stile italiano) per tutte le date mostrate.
-const displayDateFormat = new Intl.DateTimeFormat('it-IT', {
-  day: '2-digit',
-  month: '2-digit',
-  year: 'numeric',
-});
-
-const longDateFormat = new Intl.DateTimeFormat('it-IT', {
-  weekday: 'long',
-  day: '2-digit',
-  month: 'long',
-  year: 'numeric',
-});
-
-const portfolioDateFormat = new Intl.DateTimeFormat('it-IT', {
-  day: '2-digit',
-  month: 'short',
-});
-
-let globalHideNumbers = loadStoredValue<boolean>(HIDE_NUMBERS_STORAGE_KEY, false);
-
-function setGlobalHideNumbers(val: boolean) {
-  globalHideNumbers = val;
-}
-
-function formatEuro(amount: number) {
-  if (globalHideNumbers) return '€ •••••';
-  const absolute = euroFormatter.format(Math.abs(amount));
-  return `${amount < 0 ? '-' : ''}€${absolute}`;
-}
-
-function formatEuroCompact(amount: number) {
-  if (globalHideNumbers) return '€ •••••';
-  const isNegative = amount < 0;
-  const absVal = Math.abs(amount);
-  if (absVal === 0) return '€0';
-  if (absVal >= 1000000) {
-    return `${isNegative ? '-' : ''}€${compactFormatter.format(absVal / 1000000)}M`;
-  }
-  if (absVal >= 1000) {
-    return `${isNegative ? '-' : ''}€${compactFormatter.format(absVal / 1000)}k`;
-  }
-  return `${isNegative ? '-' : ''}€${Math.round(absVal)}`;
-}
-
-function adjustColorBrightness(hex: string, percent: number) {
-  let cleanHex = hex.replace('#', '');
-  if (cleanHex.length === 3) {
-    cleanHex = cleanHex.split('').map((char) => char + char).join('');
-  }
-  const num = parseInt(cleanHex, 16);
-  if (Number.isNaN(num)) return hex;
-  
-  let r = (num >> 16) + percent;
-  let g = ((num >> 8) & 0x00ff) + percent;
-  let b = (num & 0x0000ff) + percent;
-  
-  r = Math.min(255, Math.max(0, r));
-  g = Math.min(255, Math.max(0, g));
-  b = Math.min(255, Math.max(0, b));
-  
-  const hexStr = ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
-  return `#${hexStr}`;
-}
-
-function formatTickerCurrency(amount: number, currencyCode?: string) {
-  if (globalHideNumbers) return '•••••';
-  const code = currencyCode ? currencyCode.trim().toUpperCase() : 'EUR';
-  const absolute = euroFormatter.format(Math.abs(amount));
-  const sign = amount < 0 ? '-' : '';
-
-  if (code === 'EUR') {
-    return `${sign}€${absolute}`;
-  } else if (code === 'USD') {
-    return `${sign}${absolute} USD`;
-  } else {
-    return `${sign}${absolute} ${code}`;
-  }
-}
-
-function formatSignedEuro(amount: number) {
-  if (globalHideNumbers) return `${amount >= 0 ? '+' : '-'}€ •••••`;
-  return `${amount >= 0 ? '+' : '-'}€${euroFormatter.format(Math.abs(amount))}`;
-}
-
-function getDonutSlicePath(
-  cx: number,
-  cy: number,
-  innerRadius: number,
-  outerRadius: number,
-  startAngle: number,
-  endAngle: number
-): string {
-  let diff = endAngle - startAngle;
-  if (diff >= 360) {
-    endAngle = startAngle + 359.99;
-    diff = 359.99;
-  }
-  if (diff <= 0) return '';
-
-  const startRad = ((startAngle - 90) * Math.PI) / 180;
-  const endRad = ((endAngle - 90) * Math.PI) / 180;
-
-  const x1_out = cx + outerRadius * Math.cos(startRad);
-  const y1_out = cy + outerRadius * Math.sin(startRad);
-  const x2_out = cx + outerRadius * Math.cos(endRad);
-  const y2_out = cy + outerRadius * Math.sin(endRad);
-
-  const x1_in = cx + innerRadius * Math.cos(startRad);
-  const y1_in = cy + innerRadius * Math.sin(startRad);
-  const x2_in = cx + innerRadius * Math.cos(endRad);
-  const y2_in = cy + innerRadius * Math.sin(endRad);
-
-  const largeArcFlag = diff > 180 ? 1 : 0;
-
-  return [
-    `M ${x1_out} ${y1_out}`,
-    `A ${outerRadius} ${outerRadius} 0 ${largeArcFlag} 1 ${x2_out} ${y2_out}`,
-    `L ${x2_in} ${y2_in}`,
-    `A ${innerRadius} ${innerRadius} 0 ${largeArcFlag} 0 ${x1_in} ${y1_in}`,
-    'Z',
-  ].join(' ');
-}
-
-/** "backup-2026-12-01-153000-prima-del-ripristino.json" -> "01/12/2026 15:30 · prima del ripristino" */
-function describeBackupName(name: string) {
-  const match = name.match(/^backup-(\d{4})-(\d{2})-(\d{2})(?:-(\d{2})(\d{2})\d{2})?(?:-([a-z0-9-]+))?\.json$/);
-  if (!match) return name;
-  const [, y, m, d, hh, mm, reason] = match;
-  let label = `${d}/${m}/${y}`;
-  if (hh && mm) label += ` ${hh}:${mm}`;
-  if (reason) label += ` · ${reason.replace(/-/g, ' ')}`;
-  else label += ' · automatico';
-  return label;
-}
-
-function formatDisplayDate(dateValue: string) {
-  const date = new Date(`${dateValue}T12:00:00`);
-
-  if (Number.isNaN(date.getTime())) {
-    return dateValue;
-  }
-
-  const today = new Date();
-  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-  const startOfTarget = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const differenceInDays = Math.round((startOfToday - startOfTarget) / 86400000);
-
-  if (differenceInDays === 0) {
-    return 'Oggi';
-  }
-
-  if (differenceInDays === 1) {
-    return 'Ieri';
-  }
-
-  return displayDateFormat.format(date);
-}
-
-function formatLongDate(dateValue: string) {
-  const date = new Date(`${dateValue}T12:00:00`);
-
-  if (Number.isNaN(date.getTime())) {
-    return dateValue;
-  }
-
-  return longDateFormat.format(date);
-}
-
-export { isTransferCategory };
-
-function formatKindLabel(kind: TransactionKind, category?: string, subcategory?: string) {
-  if (isTransferCategory(category, subcategory)) {
-    return 'Trasferimento';
-  }
-  return kind === 'income' ? 'Entrata' : 'Uscita';
-}
-
-function formatCategoryPath(category: string, subcategory: string) {
-  return subcategory.trim() ? `${category} · ${subcategory}` : category;
-}
-
-function formatAssetKindLabel(kind: AssetKind, etfSubtype?: string) {
-  if (kind === 'etf_azionario' || etfSubtype === 'azionario') return 'ETF Azionario';
-  if (kind === 'etf_obbligazionario' || etfSubtype === 'obbligazionario') return 'ETF Obbligazionario';
-  const labels: Record<string, string> = {
-    azioni: 'Azioni',
-    obbligazioni: 'Obbligazioni',
-    etf: 'ETF',
-    etf_azionario: 'ETF Azionario',
-    etf_obbligazionario: 'ETF Obbligazionario',
-    liquidita: 'Liquidità',
-    fondo: 'Fondo',
-    proprieta_mobili: 'Proprietà Mobili',
-    proprieta_immobili: 'Proprietà Immobili',
-    cripto: 'Criptovalute',
-    altro: 'Altro',
-  };
-
-  return labels[kind] || kind;
-}
-
-function formatPortfolioLabel(timestamp: number) {
-  const date = new Date(timestamp);
-
-  if (Number.isNaN(date.getTime())) {
-    return 'Avvio';
-  }
-
-  return portfolioDateFormat.format(date);
-}
-
-function defaultDraft(): TransactionDraft {
-  return {
-    date: getTodayIso(),
-    merchant: '',
-    category: '',
-    subcategory: '',
-    account: 'Conto principale',
-    amount: '',
-    kind: 'expense',
-    note: '',
-    needsReimbursement: false,
-    reimbursementDueDate: '',
-    isReimbursement: false,
-    reimbursesTransactionId: '',
-    isTransfer: false,
-    transferToAccount: '',
-  };
-}
-
-function defaultBudgetDraft(): BudgetCategoryDraft {
-  return {
-    name: '',
-    limit: '',
-    limitType: 'fixed',
-    limitPercent: '',
-    color: '#38bdf8',
-    note: '',
-    subcategories: [],
-  };
-}
-
-function createBudgetSubcategoryDraft(): BudgetSubcategoryDraft {
-  return {
-    id: `subcat-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
-    name: '',
-    limit: '',
-    limitType: 'fixed',
-    limitPercent: '',
-    note: '',
-  };
-}
-
-function defaultAssetDraft(): AssetDraft {
-  return {
-    name: '',
-    kind: 'etf_azionario',
-    institution: '',
-    quantity: '',
-    unitValue: '',
-    note: '',
-    ticker: '',
-    etfSubtype: 'azionario',
-  };
-}
-
-function safeJsonParse<T>(raw: string, fallbackValue: T): T {
-  try {
-    return JSON.parse(raw, (key, value) => {
-      // Prototype pollution mitigation
-      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
-        return undefined;
-      }
-      return value;
-    }) as T;
-  } catch {
-    return fallbackValue;
-  }
-}
-
-// === Hardening: validazione URL per il flusso di auto-aggiornamento ===
-// I metadati di aggiornamento arrivano dal JSON delle release GitHub e la
-// repository è configurabile dall'utente: i link di download sono dati
-// remoti e non vanno mai fidati ciecamente.
-const ALLOWED_UPDATE_HOSTS = ['github.com', 'api.github.com', 'codeload.github.com'];
-
-/** True solo per URL HTTPS verso host GitHub (download aggiornamenti). */
-function isAllowedUpdateUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:') return false;
-    if (parsed.username || parsed.password) return false;
-    const host = parsed.hostname.toLowerCase();
-    return (
-      ALLOWED_UPDATE_HOSTS.includes(host) ||
-      host.endsWith('.github.com') ||
-      host.endsWith('.githubusercontent.com')
-    );
-  } catch {
-    return false;
-  }
-}
-
-/** True solo per URL http(s) (link generici aperti nel browser). */
-function isHttpUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
-  } catch {
-    return false;
-  }
-}
-
-const ACCENT_COLOR_REGEX = /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/;
-const DATA_IMAGE_PREFIX_REGEX = /^data:image\/(png|jpe?g|gif|webp|svg\+xml|bmp);base64,/i;
-const MAX_CUSTOM_LOGO_LENGTH = 2 * 1024 * 1024;
-
-/**
- * Pulisce le stringhe dei metadati (_fileMeta) provenienti da file
- * user-data.json importati o sincronizzati: rimuove caratteri di controllo
- * e limita la lunghezza prima di salvare/visualizzare.
- */
-function sanitizeMetaString(value: unknown, fallback: string, maxLength = 300): string {
-  if (typeof value !== 'string') return fallback;
-  const cleaned = value.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, maxLength);
-  return cleaned || fallback;
-}
-
-function loadStoredValue<T>(storageKey: string, fallbackValue: T): T {
-  if (typeof window === 'undefined') {
-    return fallbackValue;
-  }
-
-  try {
-    const raw = window.localStorage.getItem(storageKey);
-    if (!raw) {
-      return fallbackValue;
-    }
-    return safeJsonParse<T>(raw, fallbackValue);
-  } catch {
-    return fallbackValue;
-  }
-}
-
-function normalizeBudgetSubcategory(input: Partial<BudgetSubcategory>, fallbackIndex: number): BudgetSubcategory {
-  return {
-    id: typeof input.id === 'string' && input.id.trim() ? input.id : `subcat-${fallbackIndex}-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
-    name: typeof input.name === 'string' ? input.name : '',
-    limit: typeof input.limit === 'number' && Number.isFinite(input.limit) ? input.limit : 0,
-    note: typeof input.note === 'string' ? input.note : '',
-  };
-}
-
-function normalizeBudgetCategory(input: Partial<BudgetCategory>, fallbackIndex: number): BudgetCategory {
-  return {
-    id: typeof input.id === 'string' && input.id.trim() ? input.id : `budget-${fallbackIndex}-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
-    name: typeof input.name === 'string' ? input.name : '',
-    limit: typeof input.limit === 'number' && Number.isFinite(input.limit) ? input.limit : 0,
-    color: typeof input.color === 'string' ? input.color : '#38bdf8',
-    note: typeof input.note === 'string' ? input.note : '',
-    subcategories: Array.isArray(input.subcategories)
-      ? input.subcategories.map((subcategory, index) => normalizeBudgetSubcategory(subcategory, index))
-      : [],
-  };
-}
-
-function loadStoredTransactions(): Transaction[] {
-  if (typeof window === 'undefined') {
-    return initialTransactions;
-  }
-
-  let raw: string | null = null;
-  try {
-    raw = window.localStorage.getItem(STORAGE_KEY);
-  } catch {
-    return initialTransactions;
-  }
-  if (!raw) {
-    return initialTransactions;
-  }
-
-  const parsed = safeJsonParse<Transaction[]>(raw, initialTransactions);
-
-  if (!Array.isArray(parsed)) {
-    return initialTransactions;
-  }
-
-  return parsed
-    .map((transaction) => ({
-      ...transaction,
-      subcategory: typeof transaction.subcategory === 'string' ? transaction.subcategory : '',
-      createdAt: typeof transaction.createdAt === 'number' ? transaction.createdAt : Date.now(),
-      needsReimbursement: Boolean(transaction.needsReimbursement),
-      reimbursesTransactionId: typeof transaction.reimbursesTransactionId === 'string' ? transaction.reimbursesTransactionId : undefined,
-    }))
-    .sort((left, right) => right.createdAt - left.createdAt);
-}
-
-function loadStoredTransactionOrder() {
-  try {
-    const raw = window.localStorage.getItem(ORDER_STORAGE_KEY);
-    if (!raw) {
-      return [];
-    }
-    const parsed = safeJsonParse<unknown>(raw, []);
-    return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
-function mergeDuplicateCategories(categories: BudgetCategory[]): BudgetCategory[] {
-  if (!Array.isArray(categories)) return [];
-  const merged: BudgetCategory[] = [];
-
-  for (const cat of categories) {
-    if (!cat || typeof cat.name !== 'string') continue;
-    const trimmedName = cat.name.trim();
-    if (!trimmedName) continue;
-
-    const existing = merged.find(c => c.name.toLowerCase().trim() === trimmedName.toLowerCase());
-
-    if (existing) {
-      // Fusion of Category limits
-      const existingLimitType = existing.limitType || 'fixed';
-      const catLimitType = cat.limitType || 'fixed';
-
-      if (existingLimitType === 'percentage' || catLimitType === 'percentage') {
-        existing.limitType = 'percentage';
-        const p1 = existingLimitType === 'percentage' ? (existing.limitPercent ?? 0) : 0;
-        const p2 = catLimitType === 'percentage' ? (cat.limitPercent ?? 0) : 0;
-        existing.limitPercent = Math.min(100, p1 + p2);
-        existing.limit = 0;
-      } else {
-        existing.limitType = 'fixed';
-        existing.limit = (existing.limit || 0) + (cat.limit || 0);
-        existing.limitPercent = undefined;
-      }
-
-      // Fusion of Notes
-      if (cat.note && cat.note.trim()) {
-        const catNoteTrimmed = cat.note.trim();
-        if (!existing.note) {
-          existing.note = catNoteTrimmed;
-        } else if (!existing.note.includes(catNoteTrimmed)) {
-          existing.note = `${existing.note}; ${catNoteTrimmed}`;
-        }
-      }
-
-      // Fusion of Subcategories
-      const mergedSubs: BudgetSubcategory[] = [...existing.subcategories];
-      if (Array.isArray(cat.subcategories)) {
-        for (const sub of cat.subcategories) {
-          if (!sub || typeof sub.name !== 'string') continue;
-          const trimmedSubName = sub.name.trim();
-          if (!trimmedSubName) continue;
-
-          const existingSub = mergedSubs.find(s => s.name.toLowerCase().trim() === trimmedSubName.toLowerCase());
-          if (existingSub) {
-            const subLimitType = sub.limitType || 'fixed';
-            const existingSubLimitType = existingSub.limitType || 'fixed';
-
-            if (existingSubLimitType === 'percentage' || subLimitType === 'percentage') {
-              existingSub.limitType = 'percentage';
-              const sp1 = existingSubLimitType === 'percentage' ? (existingSub.limitPercent ?? 0) : 0;
-              const sp2 = subLimitType === 'percentage' ? (sub.limitPercent ?? 0) : 0;
-              existingSub.limitPercent = Math.min(100, sp1 + sp2);
-              existingSub.limit = 0;
-            } else {
-              existingSub.limitType = 'fixed';
-              existingSub.limit = (existingSub.limit || 0) + (sub.limit || 0);
-              existingSub.limitPercent = undefined;
-            }
-
-            if (sub.note && sub.note.trim()) {
-              const subNoteTrimmed = sub.note.trim();
-              if (!existingSub.note) {
-                existingSub.note = subNoteTrimmed;
-              } else if (!existingSub.note.includes(subNoteTrimmed)) {
-                existingSub.note = `${existingSub.note}; ${subNoteTrimmed}`;
-              }
-            }
-          } else {
-            mergedSubs.push({
-              ...sub,
-              name: trimmedSubName,
-            });
-          }
-        }
-      }
-      existing.subcategories = mergedSubs;
-    } else {
-      merged.push({
-        ...cat,
-        name: trimmedName,
-        subcategories: Array.isArray(cat.subcategories)
-          ? cat.subcategories
-              .filter(sub => sub && typeof sub.name === 'string')
-              .map(sub => ({
-                ...sub,
-                name: sub.name.trim(),
-              }))
-          : [],
-      });
-    }
-  }
-
-  // Sort categories alphabetically by name (locale-aware, case-insensitive)
-  const sorted = [...merged].sort((a, b) => a.name.localeCompare(b.name, 'it', { sensitivity: 'base' }));
-
-  // Also sort subcategories for each category alphabetically by name
-  sorted.forEach((cat) => {
-    if (cat.subcategories && Array.isArray(cat.subcategories)) {
-      cat.subcategories.sort((a, b) => a.name.localeCompare(b.name, 'it', { sensitivity: 'base' }));
-    }
-  });
-
-  return sorted;
-}
-
-function loadStoredBudgetCategories(): BudgetCategory[] {
-  const loadedCategories = loadStoredValue<BudgetCategory[]>(BUDGET_STORAGE_KEY, initialBudgetCategories);
-
-  const normalized = Array.isArray(loadedCategories) && loadedCategories.length > 0
-    ? loadedCategories.map((category, index) => normalizeBudgetCategory(category, index))
-    : initialBudgetCategories;
-
-  return mergeDuplicateCategories(normalized);
-}
-
-function loadStoredAssets(): Asset[] {
-  try {
-    const raw = typeof window !== 'undefined' ? window.localStorage.getItem(ASSET_STORAGE_KEY) : null;
-    if (raw !== null) {
-      const parsed = safeJsonParse<Asset[]>(raw, initialAssets);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {}
-  return initialAssets;
-}
-
-function formatDateToItalian(dateStr: string): string {
-  const parts = dateStr.split('-');
-  if (parts.length === 3) {
-    const year = parts[0]; // full year, e.g. "2026"
-    const month = parts[1];
-    const day = parts[2];
-    return `${day}/${month}/${year}`;
-  }
-  return dateStr;
-}
-
-function sanitizeFormulaInjection(value: string | number | undefined): string | number {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (/^[=+\-@\t\r]/.test(trimmed)) {
-      return `'${value}`;
-    }
-    return value;
-  }
-  return value ?? '';
-}
-
-function buildTransactionsWorkbook(transactions: Transaction[]) {
-  const rows = transactions.map((transaction) => {
-    const isIncome = transaction.kind === 'income';
-    const amountVal = Math.abs(transaction.amount);
-    return {
-      'Data': formatDateToItalian(transaction.date),
-      'Tipo': isIncome ? 'Deposito' : 'Prelievo',
-      'Conto': sanitizeFormulaInjection(transaction.account),
-      'Beneficiario': sanitizeFormulaInjection(transaction.merchant),
-      'Valuta': 'EUR',
-      'Categoria': sanitizeFormulaInjection(transaction.category),
-      'Sotto-Categoria': sanitizeFormulaInjection(transaction.subcategory),
-      'Note': sanitizeFormulaInjection(transaction.note),
-      'Prelievo': !isIncome ? amountVal : '',
-      'Deposito': isIncome ? amountVal : '',
-    };
-  });
-
-  const worksheet = XLSX.utils.json_to_sheet(rows, {
-    header: [
-      'Data',
-      'Tipo',
-      'Conto',
-      'Beneficiario',
-      'Valuta',
-      'Categoria',
-      'Sotto-Categoria',
-      'Note',
-      'Prelievo',
-      'Deposito'
-    ],
-  });
-  const workbook = XLSX.utils.book_new();
-
-  XLSX.utils.book_append_sheet(workbook, worksheet, 'Transazioni');
-
-  return workbook;
-}
-
-function buildImportTemplateWorkbook() {
-  const templateRows = [
-    {
-      'Data': '16/06/2021',
-      'Tipo': 'Prelievo',
-      'Conto': 'Raiffeisen',
-      'Beneficiario': 'POS SKORPION EXPRESS GMBH 16.06.21 21:07:00 EUR',
-      'Valuta': 'EUR',
-      'Categoria': 'Alimentazione',
-      'Sotto-Categoria': 'Ristorante',
-      'Note': '',
-      'Prelievo': '37,00 €',
-      'Deposito': '',
-    },
-    {
-      'Data': '17/06/2021',
-      'Tipo': 'Deposito',
-      'Conto': 'Conto principale',
-      'Beneficiario': 'Stipendio',
-      'Valuta': 'EUR',
-      'Categoria': 'Entrate',
-      'Sotto-Categoria': 'Lavoro',
-      'Note': '',
-      'Prelievo': '',
-      'Deposito': '1500,00 €',
-    }
-  ];
-
-  const templateSheet = XLSX.utils.json_to_sheet(templateRows, {
-    header: [
-      'Data',
-      'Tipo',
-      'Conto',
-      'Beneficiario',
-      'Valuta',
-      'Categoria',
-      'Sotto-Categoria',
-      'Note',
-      'Prelievo',
-      'Deposito'
-    ],
-  });
-
-  const assetTemplateRows = [
-    {
-      'Nome': 'SWDA.MI',
-      'Tipo': 'ETF',
-      'Istituto': 'Directa',
-      'Quantità': '10',
-      'Valore Unitario': '82,50',
-      'Ticker': 'SWDA.MI',
-      'Note': 'Msci World ETF'
-    },
-    {
-      'Nome': 'Bitcoin',
-      'Tipo': 'Altro',
-      'Istituto': 'Coinbase',
-      'Quantità': '0,05',
-      'Valore Unitario': '58000,00',
-      'Ticker': 'BTC-USD',
-      'Note': 'Crypto'
-    }
-  ];
-
-  const assetTemplateSheet = XLSX.utils.json_to_sheet(assetTemplateRows, {
-    header: [
-      'Nome',
-      'Tipo',
-      'Istituto',
-      'Quantità',
-      'Valore Unitario',
-      'Ticker',
-      'Note'
-    ]
-  });
-
-  const swdaTransactionsRows = [
-    {
-      'Data': '10/03/25',
-      'Azioni': '0,0139',
-      'Prezzo': '35,96 €',
-      'Commissioni': '1,00 €',
-      'Valore': '0,50 €'
-    },
-    {
-      'Data': '12/03/25',
-      'Azioni': '10,0000',
-      'Prezzo': '82,50 €',
-      'Commissioni': '1,50 €',
-      'Valore': '826,50 €'
-    }
-  ];
-
-  const swdaSheet = XLSX.utils.json_to_sheet(swdaTransactionsRows, {
-    header: [
-      'Data',
-      'Azioni',
-      'Prezzo',
-      'Commissioni',
-      'Valore'
-    ]
-  });
-
-  const instructionsSheet = XLSX.utils.aoa_to_sheet([
-    ['Importazione guidata in Excel'],
-    ['1. FOGLIO TRANSAZIONI (Transazioni generali):'],
-    ['Compila il foglio "Transazioni" con le tue spese ed entrate giornaliere.'],
-    ['Colonne: Data, Tipo, Conto, Beneficiario, Valuta, Categoria, Sotto-Categoria, Note, Prelievo, Deposito.'],
-    ['Usa date nel formato italiano (es. DD/MM/YYYY o DD/MM/YY).'],
-    [''],
-    ['2. FOGLIO ASSET (Importazione Asset patrimoniali):'],
-    ['Compila il foglio "Asset" con gli investimenti o beni patrimoniali che possiedi.'],
-    ['Colonne: Nome, Tipo, Istituto, Quantità, Valore Unitario, Ticker, Note.'],
-    ['Tipo consigliati: "ETF", "Azioni", "Obbligazioni", "Liquidità", "Fondo", "Altro".'],
-    [''],
-    ['3. FOGLI DI DETTAGLIO ASSET (Transazioni relative a ciascun Asset):'],
-    ['Puoi creare un foglio Excel separato denominato ESATTAMENTE come il "Nome" dell\'asset (es. "SWDA.MI" o "Bitcoin").'],
-    ['In quel foglio, compila le transazioni di acquisto o vendita di quell\'asset con queste esatte colonne:'],
-    ['Data, Azioni, Prezzo, Commissioni, Valore.'],
-    ['La colonna "Azioni" rappresenta la quantità di quote acquistate (numero positivo) o vendute (numero negativo).'],
-    ['La colonna "Prezzo" è il prezzo di carico unitario, "Commissioni" sono i costi e "Valore" è il totale dell\'operazione.'],
-  ]);
-
-  const workbook = XLSX.utils.book_new();
-
-  XLSX.utils.book_append_sheet(workbook, templateSheet, 'Transazioni');
-  XLSX.utils.book_append_sheet(workbook, assetTemplateSheet, 'Asset');
-  XLSX.utils.book_append_sheet(workbook, swdaSheet, 'SWDA.MI');
-  XLSX.utils.book_append_sheet(workbook, instructionsSheet, 'Istruzioni');
-
-  return workbook;
-}
-
-function MetricCard({ label, value, delta, subValue }: { label: string; value: string; delta: string; subValue?: React.ReactNode }) {
-  return (
-    <article className="metric-card">
-      <span className="metric-label">{label}</span>
-      <strong className="metric-value">{value}</strong>
-      {subValue && (
-        <span style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: '2px', display: 'block', fontWeight: 500 }}>
-          {subValue}
-        </span>
-      )}
-      <span className="metric-delta">{delta}</span>
-    </article>
-  );
-}
-
-function TransactionEditor({
-  mode,
-  draft,
-  editingTransaction,
-  categoryOptions,
-  subcategoryOptions,
-  accountOptions,
-  candidateExpenses,
-  allTransactions,
-  budgetCategories,
-  onChange,
-  onSubmit,
-  onReset,
-  onDelete,
-}: {
-  mode: 'create' | 'edit';
-  draft: TransactionDraft;
-  editingTransaction: Transaction | null;
-  categoryOptions: string[];
-  subcategoryOptions: string[];
-  accountOptions: string[];
-  candidateExpenses: Transaction[];
-  allTransactions: Transaction[];
-  budgetCategories: BudgetCategory[];
-  onChange: <K extends keyof TransactionDraft>(field: K, value: TransactionDraft[K]) => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-  onReset: () => void;
-  onDelete: () => void;
-}) {
-  const [isCustomAccount, setIsCustomAccount] = useState<boolean>(false);
-  const [newAccountName, setNewAccountName] = useState<string>('');
-
-  useEffect(() => {
-    if (isCustomAccount && accountOptions.includes(draft.account)) {
-      setIsCustomAccount(false);
-      setNewAccountName('');
-    }
-  }, [draft.account, accountOptions, isCustomAccount]);
-
-  // Sottocategorie suggerite nel modulo: solo quelle legate alla categoria
-  // inserita (definite nel budget o già usate in passato con la stessa
-  // categoria). Il campo resta a testo libero: inserirne una nuova è
-  // sempre possibile digitandola direttamente.
-  const normalizedCategory = draft.category.trim().toLowerCase();
-  const matchedBudgetCategory = normalizedCategory
-    ? (budgetCategories.find((category) => category.name.trim().toLowerCase() === normalizedCategory) ?? null)
-    : null;
-
-  const subcategorySuggestions = useMemo(() => {
-    if (!normalizedCategory) return subcategoryOptions;
-
-    const tied = new Set<string>();
-    matchedBudgetCategory?.subcategories.forEach((subcategory) => {
-      const name = subcategory.name.trim();
-      if (name) tied.add(name);
-    });
-    allTransactions.forEach((transaction) => {
-      if (transaction.category.trim().toLowerCase() !== normalizedCategory) return;
-      const name = transaction.subcategory.trim();
-      if (name) tied.add(name);
-    });
-
-    // Categoria non presente nel budget e mai usata: comportamento precedente.
-    if (!matchedBudgetCategory && tied.size === 0) return subcategoryOptions;
-
-    return Array.from(tied).sort((a, b) => a.localeCompare(b, 'it', { sensitivity: 'base' }));
-  }, [normalizedCategory, matchedBudgetCategory, subcategoryOptions, allTransactions]);
-
-  const showSubcategoryHint = Boolean(normalizedCategory && matchedBudgetCategory && subcategorySuggestions.length === 0);
-
-  const handleConfirmNewAccount = (nameToConfirm: string) => {
-    const trimmed = nameToConfirm.trim();
-    if (!trimmed) {
-      handleCancelNewAccount();
-      return;
-    }
-
-    const existing = accountOptions.find((acc) => acc.toLowerCase() === trimmed.toLowerCase());
-    if (existing) {
-      onChange('account', existing);
-      setIsCustomAccount(false);
-      setNewAccountName('');
-      return;
-    }
-
-    onChange('account', trimmed);
-    setIsCustomAccount(false);
-    setNewAccountName('');
-  };
-
-  const handleCancelNewAccount = () => {
-    setNewAccountName('');
-    setIsCustomAccount(false);
-    const fallback = accountOptions.includes(draft.account) ? draft.account : (accountOptions[0] || 'Conto principale');
-    onChange('account', fallback);
-  };
-
-  const handleFormSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (isCustomAccount) {
-      const trimmed = newAccountName.trim();
-      if (!trimmed) {
-        handleCancelNewAccount();
-        return;
-      }
-      const existing = accountOptions.find((acc) => acc.toLowerCase() === trimmed.toLowerCase());
-      if (existing) {
-        onChange('account', existing);
-        setIsCustomAccount(false);
-      } else {
-        onChange('account', trimmed);
-        setIsCustomAccount(false);
-        setNewAccountName('');
-      }
-    }
-    onSubmit(event);
-  };
-
-  return (
-    <article className="panel editor-panel">
-      <div className="panel-header">
-        <div>
-          <p className="panel-title">{mode === 'edit' ? 'Modifica transazione' : 'Nuova transazione'}</p>
-          <h4>{mode === 'edit' ? 'Aggiorna il movimento selezionato' : 'Crea un nuovo movimento nel registro'}</h4>
-        </div>
-      </div>
-
-      <form className="transaction-form" onSubmit={handleFormSubmit}>
-        <div className="form-grid">
-          <label className="form-field">
-            <span>Data</span>
-            <DateInput value={draft.date} onChange={(event) => onChange('date', event.target.value)} required />
-          </label>
-          <label className="form-field">
-            <span>{draft.isTransfer ? 'Descrizione' : 'Esercente'}</span>
-            <input
-              value={draft.merchant}
-              onChange={(event) => onChange('merchant', event.target.value)}
-              placeholder={draft.isTransfer ? 'Facoltativa (es. Fondo emergenza)' : 'Nome esercente'}
-              required={!draft.isTransfer}
-            />
-          </label>
-          {!draft.isTransfer && (<>
-          <label className="form-field">
-            <span>Categoria</span>
-            <AutocompleteInput
-              value={draft.category}
-              onChange={(value) => onChange('category', value)}
-              options={categoryOptions}
-              placeholder="Categoria budget"
-              required
-              ariaLabel="Categoria"
-            />
-          </label>
-          <label className="form-field">
-            <span>Sottocategoria</span>
-            <AutocompleteInput
-              value={draft.subcategory}
-              onChange={(value) => onChange('subcategory', value)}
-              options={subcategorySuggestions}
-              placeholder="Sottocategoria facoltativa"
-              ariaLabel="Sottocategoria"
-            />
-            {showSubcategoryHint ? (
-              <span style={{ fontSize: '0.72rem', color: 'var(--muted)', marginTop: '4px', display: 'block' }}>
-                Nessuna sottocategoria associata a «{draft.category.trim()}»: digita direttamente nel campo per inserirne una nuova.
-              </span>
-            ) : null}
-          </label>
-          </>)}
-          <label className="form-field">
-            <span>{draft.isTransfer ? 'Da conto' : 'Conto'}</span>
-            {!isCustomAccount ? (
-              <select
-                value={accountOptions.includes(draft.account) ? draft.account : (draft.account ? '__CUSTOM__' : '')}
-                onChange={(event) => {
-                  const val = event.target.value;
-                  if (val === '__NEW__') {
-                    setIsCustomAccount(true);
-                    setNewAccountName('');
-                  } else if (val === '__CUSTOM__') {
-                    setIsCustomAccount(true);
-                    setNewAccountName(draft.account);
-                  } else {
-                    setIsCustomAccount(false);
-                    onChange('account', val);
-                  }
-                }}
-                required
-              >
-                <option value="" disabled>-- Seleziona un conto --</option>
-                {accountOptions.map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-                {!accountOptions.includes(draft.account) && draft.account ? (
-                  <option value="__CUSTOM__">{draft.account} (Nuovo)</option>
-                ) : null}
-                <option value="__NEW__" style={{ fontWeight: 600, color: 'var(--accent)' }}>
-                  + Inserisci nuovo conto...
-                </option>
-              </select>
-            ) : (
-              <div style={{ display: 'flex', gap: '6px', alignItems: 'center', width: '100%' }}>
-                <input
-                  type="text"
-                  value={newAccountName}
-                  onChange={(event) => setNewAccountName(event.target.value)}
-                  placeholder="Nome del nuovo conto"
-                  autoFocus
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      handleConfirmNewAccount(newAccountName);
-                    } else if (event.key === 'Escape') {
-                      event.preventDefault();
-                      handleCancelNewAccount();
-                    }
-                  }}
-                  style={{ flex: 1 }}
-                />
-                <button
-                  type="button"
-                  className="pill pill-primary"
-                  style={{ padding: '6px 10px', fontSize: '0.78rem', whiteSpace: 'nowrap', cursor: 'pointer' }}
-                  onClick={() => handleConfirmNewAccount(newAccountName)}
-                >
-                  OK
-                </button>
-                <button
-                  type="button"
-                  className="pill"
-                  style={{ padding: '6px 10px', fontSize: '0.78rem', whiteSpace: 'nowrap', cursor: 'pointer' }}
-                  onClick={handleCancelNewAccount}
-                >
-                  Annulla
-                </button>
-              </div>
-            )}
-          </label>
-          {draft.isTransfer && (
-            <label className="form-field">
-              <span>A conto</span>
-              <select value={draft.transferToAccount} onChange={(event) => onChange('transferToAccount', event.target.value)} required>
-                <option value="" disabled>-- Conto di arrivo --</option>
-                {accountOptions
-                  .filter((option) => option.trim().toLowerCase() !== draft.account.trim().toLowerCase())
-                  .map((option) => (
-                    <option key={option} value={option}>
-                      {option}
-                    </option>
-                  ))}
-                {draft.transferToAccount && !accountOptions.includes(draft.transferToAccount) ? (
-                  <option value={draft.transferToAccount}>{draft.transferToAccount}</option>
-                ) : null}
-              </select>
-            </label>
-          )}
-          <label className="form-field">
-            <span>Importo</span>
-            <AmountInput inputMode="decimal" step="0.01" value={draft.amount} onChange={(event) => onChange('amount', event.target.value)} placeholder="0,00" required />
-          </label>
-          <label className="form-field">
-            <span>Tipo</span>
-            <select
-              value={draft.isTransfer ? 'transfer' : draft.kind}
-              onChange={(event) => {
-                if (event.target.value === 'transfer') {
-                  onChange('isTransfer', true);
-                  onChange('kind', 'expense');
-                  onChange('needsReimbursement', false);
-                  onChange('isReimbursement', false);
-                  onChange('reimbursesTransactionId', '');
-                  onChange('category', 'Trasferimenti');
-                  onChange('subcategory', 'Giroconto');
-                  return;
-                }
-                if (draft.isTransfer) {
-                  onChange('isTransfer', false);
-                  onChange('transferToAccount', '');
-                  onChange('category', '');
-                  onChange('subcategory', '');
-                }
-                const nextKind = event.target.value as TransactionKind;
-                onChange('kind', nextKind);
-                if (nextKind === 'income') {
-                  onChange('needsReimbursement', false);
-                } else {
-                  onChange('isReimbursement', false);
-                  onChange('reimbursesTransactionId', '');
-                }
-              }}
-            >
-              <option value="expense">Uscita</option>
-              <option value="income">Entrata</option>
-              <option value="transfer">Giroconto tra conti</option>
-            </select>
-          </label>
-        </div>
-
-        {draft.isTransfer && (
-          <div
-            style={{
-              padding: '10px 14px',
-              borderRadius: '12px',
-              background: 'var(--info-soft)',
-              border: '1px solid var(--info-border)',
-              marginBottom: '14px',
-              fontSize: '0.78rem',
-              color: 'var(--muted)',
-              lineHeight: 1.4,
-            }}
-          >
-            <strong style={{ display: 'block', color: 'var(--text)', fontSize: '0.84rem' }}>🔄 Giroconto</strong>
-            Registra un'uscita su <strong>{draft.account || 'conto di partenza'}</strong> e un'entrata su{' '}
-            <strong>{draft.transferToAccount || 'conto di arrivo'}</strong>, collegate tra loro: se ne modifichi o elimini una, cambia anche l'altra.
-            Non conta come spesa né come entrata nei report e nel cashback.
-          </div>
-        )}
-
-        {/* Banner Informativo Trasferimento Patrimoniale */}
-        {!draft.isTransfer && isTransferCategory(draft.category, draft.subcategory) && (
-          <div
-            style={{
-              padding: '10px 14px',
-              borderRadius: '12px',
-              background: 'var(--info-soft)',
-              border: '1px solid var(--info-border)',
-              marginBottom: '14px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '10px',
-              fontSize: '0.82rem',
-              color: 'var(--info)',
-            }}
-          >
-            <span style={{ fontSize: '1.25rem' }}>🔄</span>
-            <div>
-              <strong style={{ display: 'block', color: 'var(--text)', fontSize: '0.84rem' }}>
-                Trasferimento Patrimoniale Interno
-              </strong>
-              <span style={{ color: 'var(--muted)', fontSize: '0.76rem', lineHeight: '1.3' }}>
-                Questo movimento viene considerato uno spostamento interno tra conti o verso asset/investimenti. Non compare come spesa/uscita nei grafici e preserva l'integrità del patrimonio complessivo.
-              </span>
-            </div>
-          </div>
-        )}
-
-        {/* Sezione Gestione Rimborsi */}
-        {draft.kind === 'expense' && !draft.isTransfer && (
-          <div
-            style={{
-              padding: '12px 14px',
-              borderRadius: '12px',
-              background: draft.needsReimbursement ? 'var(--warning-soft)' : 'var(--overlay-subtle)',
-              border: draft.needsReimbursement ? '1px solid var(--warning-border)' : '1px solid var(--border)',
-              transition: 'all 0.2s ease',
-              marginBottom: '14px',
-            }}
-          >
-            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: 'pointer', margin: 0 }}>
-              <input
-                type="checkbox"
-                checked={draft.needsReimbursement}
-                onChange={(e) => onChange('needsReimbursement', e.target.checked)}
-                style={{ accentColor: 'var(--warning)', width: '18px', height: '18px', cursor: 'pointer', marginTop: '2px' }}
-              />
-              <div style={{ flex: 1 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <span style={{ fontWeight: 650, fontSize: '0.84rem', color: draft.needsReimbursement ? 'var(--warning)' : 'var(--text)' }}>
-                    ⏳ Questa spesa deve essere rimborsata
-                  </span>
-                  {draft.needsReimbursement && (
-                    <span
-                      style={{
-                        fontSize: '0.68rem',
-                        padding: '1px 7px',
-                        borderRadius: '6px',
-                        background: 'var(--warning-soft)',
-                        color: 'var(--warning)',
-                        fontWeight: 650,
-                      }}
-                    >
-                      In attesa di rimborso
-                    </span>
-                  )}
-                </div>
-                <p style={{ margin: '3px 0 0 0', fontSize: '0.73rem', color: 'var(--muted)', lineHeight: 1.4 }}>
-                  Spunta questa casella se stai anticipando denaro (es. conto pagato per amici, viaggi, spese lavorative o di salute) e prevedi di ricevere un rimborso.
-                </p>
-                {draft.needsReimbursement && (
-                  <div style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px solid var(--warning-border)', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <span style={{ fontSize: '0.74rem', color: 'var(--muted)', fontWeight: 600 }}>Scadenza concordata (opzionale):</span>
-                    <DateInput
-                      value={draft.reimbursementDueDate || ''}
-                      onChange={(e) => onChange('reimbursementDueDate', e.target.value)}
-                      style={{
-                        padding: '3px 8px',
-                        borderRadius: '6px',
-                        border: '1px solid var(--border)',
-                        background: 'var(--input-bg)',
-                        color: 'var(--text)',
-                        fontSize: '0.76rem',
-                      }}
-                    />
-                  </div>
-                )}
-              </div>
-            </label>
-          </div>
-        )}
-
-        {draft.kind === 'income' && (
-          <div
-            style={{
-              padding: '12px 14px',
-              borderRadius: '12px',
-              background: draft.isReimbursement ? 'var(--success-soft)' : 'var(--overlay-subtle)',
-              border: draft.isReimbursement ? '1px solid var(--success-border)' : '1px solid var(--border)',
-              transition: 'all 0.2s ease',
-              marginBottom: '14px',
-            }}
-          >
-            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: 'pointer', margin: 0 }}>
-              <input
-                type="checkbox"
-                checked={draft.isReimbursement}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  onChange('isReimbursement', checked);
-                  if (!checked) {
-                    onChange('reimbursesTransactionId', '');
-                  } else if (!draft.reimbursesTransactionId && candidateExpenses.length > 0) {
-                    const firstTarget = candidateExpenses.find((t) => t.needsReimbursement) || candidateExpenses[0];
-                    if (firstTarget) {
-                      onChange('reimbursesTransactionId', firstTarget.id);
-                      const alreadyReimbursed = allTransactions
-                        .filter((t) => t.kind === 'income' && t.reimbursesTransactionId === firstTarget.id && (!editingTransaction || t.id !== editingTransaction.id))
-                        .reduce((s, t) => s + Math.abs(t.amount), 0);
-                      const rem = Math.max(0, Math.abs(firstTarget.amount) - alreadyReimbursed);
-                      if (!draft.amount || parseAmountInput(draft.amount) === 0) {
-                        onChange('amount', rem > 0 ? formatNumber(rem, 2) : formatNumber(Math.abs(firstTarget.amount), 2));
-                      }
-                      if (!draft.merchant || draft.merchant === 'Rimborso' || draft.merchant.startsWith('Rimborso da ')) {
-                        onChange('merchant', `Rimborso da ${firstTarget.merchant}`);
-                      }
-                    }
-                  }
-                }}
-                style={{ accentColor: 'var(--success)', width: '18px', height: '18px', cursor: 'pointer', marginTop: '2px' }}
-              />
-              <div style={{ flex: 1 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                  <span style={{ fontWeight: 650, fontSize: '0.84rem', color: draft.isReimbursement ? 'var(--success)' : 'var(--text)' }}>
-                    🔄 Questa entrata è un rimborso di una spesa precedente
-                  </span>
-                  {draft.isReimbursement && (
-                    <span
-                      style={{
-                        fontSize: '0.68rem',
-                        padding: '1px 7px',
-                        borderRadius: '6px',
-                        background: 'var(--success-soft)',
-                        color: 'var(--success)',
-                        fontWeight: 650,
-                      }}
-                    >
-                      Rimborso collegato
-                    </span>
-                  )}
-                </div>
-                <p style={{ margin: '3px 0 0 0', fontSize: '0.73rem', color: 'var(--muted)', lineHeight: 1.4 }}>
-                  Collega questo accredito a una spesa sostenuta in precedenza per saldare o coprire il rimborso dovuto.
-                </p>
-              </div>
-            </label>
-
-            {draft.isReimbursement && (
-              <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px solid var(--border)', paddingTop: '10px' }}>
-                <label style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text)', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
-                  Seleziona la spesa da rimborsare:
-                </label>
-                {candidateExpenses.length === 0 ? (
-                  <div style={{ fontSize: '0.76rem', color: 'var(--muted)', fontStyle: 'italic', padding: '4px 0' }}>
-                    Nessuna spesa trovata nel registro da collegare.
-                  </div>
-                ) : (
-                  <>
-                    <select
-                      value={draft.reimbursesTransactionId}
-                      onChange={(e) => {
-                        const selectedId = e.target.value;
-                        onChange('reimbursesTransactionId', selectedId);
-                        const targetTx = candidateExpenses.find((t) => t.id === selectedId);
-                        if (targetTx) {
-                          const alreadyReimbursed = allTransactions
-                            .filter((t) => t.kind === 'income' && t.reimbursesTransactionId === targetTx.id && (!editingTransaction || t.id !== editingTransaction.id))
-                            .reduce((s, t) => s + Math.abs(t.amount), 0);
-                          const rem = Math.max(0, Math.abs(targetTx.amount) - alreadyReimbursed);
-                          if (!draft.amount || parseAmountInput(draft.amount) === 0 || draft.amount === '0,00') {
-                            onChange('amount', rem > 0 ? formatNumber(rem, 2) : formatNumber(Math.abs(targetTx.amount), 2));
-                          }
-                          if (!draft.merchant || draft.merchant === 'Rimborso' || draft.merchant.startsWith('Rimborso da ')) {
-                            onChange('merchant', `Rimborso da ${targetTx.merchant}`);
-                          }
-                        }
-                      }}
-                      required={draft.isReimbursement}
-                      style={{
-                        padding: '8px 10px',
-                        borderRadius: '8px',
-                        border: '1px solid var(--border)',
-                        background: 'var(--input-bg)',
-                        color: 'var(--text)',
-                        fontSize: '0.82rem',
-                        fontWeight: 500,
-                        width: '100%',
-                      }}
-                    >
-                      <option value="" disabled>-- Scegli la spesa precedente --</option>
-                      {candidateExpenses.filter((t) => t.needsReimbursement).length > 0 && (
-                        <optgroup label="⏳ Spese contrassegnate 'Da rimborsare'">
-                          {candidateExpenses.filter((t) => t.needsReimbursement).map((tx) => {
-                            const alreadyReimbursed = allTransactions
-                              .filter((t) => t.kind === 'income' && t.reimbursesTransactionId === tx.id && (!editingTransaction || t.id !== editingTransaction.id))
-                              .reduce((s, t) => s + Math.abs(t.amount), 0);
-                            const rem = Math.max(0, Math.abs(tx.amount) - alreadyReimbursed);
-                            const isDone = rem <= 0.009;
-                            return (
-                              <option key={tx.id} value={tx.id}>
-                                {formatDisplayDate(tx.date)} - {tx.merchant} ({formatEuro(Math.abs(tx.amount))}) - {isDone ? 'Già saldata' : `Restano da rimborsare: ${formatEuro(rem)}`}
-                              </option>
-                            );
-                          })}
-                        </optgroup>
-                      )}
-                      {candidateExpenses.filter((t) => !t.needsReimbursement).length > 0 && (
-                        <optgroup label="Altre uscite registrate nel budget">
-                          {candidateExpenses.filter((t) => !t.needsReimbursement).map((tx) => (
-                            <option key={tx.id} value={tx.id}>
-                              {formatDisplayDate(tx.date)} - {tx.merchant} ({formatEuro(Math.abs(tx.amount))})
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
-
-                    {/* Dettaglio Spesa Selezionata */}
-                    {(() => {
-                      const selectedExpense = candidateExpenses.find((t) => t.id === draft.reimbursesTransactionId);
-                      if (!selectedExpense) return null;
-                      const alreadyReimbursed = allTransactions
-                        .filter((t) => t.kind === 'income' && t.reimbursesTransactionId === selectedExpense.id && (!editingTransaction || t.id !== editingTransaction.id))
-                        .reduce((s, t) => s + Math.abs(t.amount), 0);
-                      const remaining = Math.max(0, Math.abs(selectedExpense.amount) - alreadyReimbursed);
-                      return (
-                        <div
-                          style={{
-                            padding: '9px 12px',
-                            borderRadius: '8px',
-                            backgroundColor: 'var(--info-soft)',
-                            border: '1px solid var(--info-border)',
-                            fontSize: '0.76rem',
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            flexWrap: 'wrap',
-                            gap: '8px',
-                          }}
-                        >
-                          <div>
-                            <span style={{ color: 'var(--muted)' }}>Spesa collegata: </span>
-                            <strong style={{ color: 'var(--text)' }}>{selectedExpense.merchant}</strong> ({formatDisplayDate(selectedExpense.date)})
-                            <div style={{ color: 'var(--muted)', fontSize: '0.72rem', marginTop: '2px' }}>
-                              {selectedExpense.category}{selectedExpense.subcategory ? ` · ${selectedExpense.subcategory}` : ''} ({selectedExpense.account})
-                            </div>
-                          </div>
-                          <div style={{ textAlign: 'right' }}>
-                            <div style={{ fontSize: '0.72rem', color: 'var(--muted)' }}>Importo spesa: <strong>{formatEuro(Math.abs(selectedExpense.amount))}</strong></div>
-                            <div style={{ fontSize: '0.76rem', color: remaining > 0 ? 'var(--warning)' : 'var(--success)', fontWeight: 650 }}>
-                              {remaining > 0 ? `Restano da coprire: ${formatEuro(remaining)}` : 'Interamente rimborsata'}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })()}
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        <label className="form-field form-field-wide">
-          <span>Nota</span>
-          <textarea
-            rows={3}
-            value={draft.note}
-            onChange={(event) => onChange('note', event.target.value)}
-            placeholder="Dettaglio opzionale della transazione"
-          />
-        </label>
-
-        <div className="form-actions">
-          <button className="pill pill-primary" type="submit">
-            {mode === 'edit' ? 'Salva modifiche' : 'Aggiungi transazione'}
-          </button>
-          <button
-            className="pill"
-            type="button"
-            onClick={() => {
-              setIsCustomAccount(false);
-              setNewAccountName('');
-              onReset();
-            }}
-          >
-            Svuota modulo
-          </button>
-          {mode === 'edit' ? (
-            <button className="danger-button" type="button" onClick={onDelete}>
-              Elimina transazione
-            </button>
-          ) : null}
-        </div>
-
-        {editingTransaction ? (
-          <p className="import-hint">Stai modificando {editingTransaction.merchant} del {formatLongDate(editingTransaction.date)}.</p>
-        ) : null}
-      </form>
-
-    </article>
-  );
-}
-
-function BudgetCategoryEditor({
-  mode,
-  draft,
-  editingCategory,
-  onChange,
-  onSubcategoryChange,
-  onAddSubcategory,
-  onRemoveSubcategory,
-  onSubmit,
-  onReset,
-  onDelete,
-  totalMonthIncome,
-}: {
-  mode: 'create' | 'edit';
-  draft: BudgetCategoryDraft;
-  editingCategory: BudgetCategory | null;
-  onChange: (field: keyof Omit<BudgetCategoryDraft, 'subcategories'>, value: any) => void;
-  onSubcategoryChange: (subcategoryId: string, field: keyof Omit<BudgetSubcategoryDraft, 'id'>, value: any) => void;
-  onAddSubcategory: () => void;
-  onRemoveSubcategory: (subcategoryId: string) => void;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
-  onReset: () => void;
-  onDelete: () => void;
-  totalMonthIncome: number;
-}) {
-  const limitType = draft.limitType || 'fixed';
-
-  return (
-    <div className="budget-editor">
-      <div className="panel-header">
-        <div>
-          <p className="panel-title">{mode === 'edit' ? 'Modifica categoria' : 'Nuova categoria'}</p>
-          <h4>{mode === 'edit' ? 'Aggiorna il budget e le sottocategorie' : 'Crea una categoria con budget dedicato'}</h4>
-        </div>
-      </div>
-
-      <form className="transaction-form" onSubmit={onSubmit}>
-        <div className="form-grid">
-          <label className="form-field">
-            <span>Nome categoria</span>
-            <input value={draft.name} onChange={(event) => onChange('name', event.target.value)} placeholder="Nome categoria" required />
-          </label>
-          <label className="form-field">
-            <span>Tipo di limite</span>
-            <select
-              value={limitType}
-              onChange={(event) => onChange('limitType', event.target.value)}
-            >
-              <option value="fixed">Importo fisso (€)</option>
-              <option value="percentage">Percentuale entrate (%)</option>
-            </select>
-          </label>
-          {limitType === 'percentage' ? (
-            <label className="form-field">
-              <span>Quota percentuale (%)</span>
-              <AmountInput
-                inputMode="decimal"
-                step="0.1"
-                min={0.1}
-                max={100}
-                value={draft.limitPercent}
-                onChange={(event) => onChange('limitPercent', event.target.value)}
-                placeholder="%"
-              />
-              <span style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: '4px', display: 'block' }}>
-                Equivale a <strong>{formatEuro((totalMonthIncome * (parseAmountInput(draft.limitPercent) || 0)) / 100)}</strong> (su {formatEuro(totalMonthIncome)} entrate)
-              </span>
-            </label>
-          ) : (
-            <label className="form-field">
-              <span>Budget (€)</span>
-              <AmountInput inputMode="decimal" step="0.01" value={draft.limit} onChange={(event) => onChange('limit', event.target.value)} placeholder="0,00" />
-            </label>
-          )}
-          <label className="form-field">
-            <span>Colore</span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%' }}>
-              <input
-                type="color"
-                value={draft.color}
-                onChange={(event) => onChange('color', event.target.value)}
-                style={{
-                  width: '36px',
-                  height: '36px',
-                  padding: '2px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--border)',
-                  cursor: 'pointer',
-                  background: 'var(--input-bg)',
-                  flexShrink: 0,
-                }}
-              />
-              <span style={{ fontSize: '0.8rem', fontFamily: 'var(--font-mono)', color: 'var(--text)', textTransform: 'uppercase' }}>
-                {draft.color}
-              </span>
-            </div>
-          </label>
-          <label className="form-field form-field-note">
-            <span>Nota</span>
-            <input value={draft.note} onChange={(event) => onChange('note', event.target.value)} placeholder="Annotazione facoltativa" />
-          </label>
-        </div>
-
-        <div className="subcategory-editor">
-          <div className="subcategory-editor-header">
-            <div>
-              <p className="panel-title">Sottocategorie</p>
-              <h4>Dettaglio per voci più specifiche</h4>
-            </div>
-            <button className="ghost-button" type="button" onClick={onAddSubcategory}>
-              Aggiungi sottocategoria
-            </button>
-          </div>
-
-          <div className="subcategory-list">
-            {draft.subcategories.length ? (
-              draft.subcategories.map((subcategory) => {
-                const subLimitType = subcategory.limitType || 'fixed';
-                return (
-                  <div
-                    className="subcategory-row"
-                    key={subcategory.id}
-                    style={{ borderLeft: `4px solid ${draft.color || 'var(--accent)'}` }}
-                  >
-                    <label className="form-field">
-                      <span>Nome</span>
-                      <input
-                        value={subcategory.name}
-                        onChange={(event) => onSubcategoryChange(subcategory.id, 'name', event.target.value)}
-                        placeholder="Nome sottocategoria"
-                        required
-                      />
-                    </label>
-                    <label className="form-field">
-                      <span>Tipo limite</span>
-                      <select
-                        value={subLimitType}
-                        onChange={(event) => onSubcategoryChange(subcategory.id, 'limitType', event.target.value)}
-                        style={{
-                          width: '100%',
-                          padding: '0.6rem',
-                          borderRadius: 'var(--radius-sm)',
-                          border: '1px solid var(--border)',
-                          background: 'var(--panel-bg)',
-                          color: 'var(--text)',
-                        }}
-                      >
-                        <option value="fixed">Fisso (€)</option>
-                        <option value="percentage">% Entrate</option>
-                      </select>
-                    </label>
-                    {subLimitType === 'percentage' ? (
-                      <label className="form-field">
-                        <span>Quota (%)</span>
-                        <AmountInput
-                          inputMode="decimal"
-                          step="0.1"
-                          min={0.1}
-                          max={100}
-                          value={subcategory.limitPercent}
-                          onChange={(event) => onSubcategoryChange(subcategory.id, 'limitPercent', event.target.value)}
-                          placeholder="%"
-                        />
-                        <span style={{ fontSize: '0.68rem', color: 'var(--muted)', marginTop: '2px', display: 'block' }}>
-                          ~{formatEuro((totalMonthIncome * (parseAmountInput(subcategory.limitPercent) || 0)) / 100)}
-                        </span>
-                      </label>
-                    ) : (
-                      <label className="form-field">
-                        <span>Budget (€)</span>
-                        <AmountInput
-                          inputMode="decimal"
-                          step="0.01"
-                          value={subcategory.limit}
-                          onChange={(event) => onSubcategoryChange(subcategory.id, 'limit', event.target.value)}
-                          placeholder="0,00"
-                        />
-                      </label>
-                    )}
-                    <label className="form-field form-field-wide">
-                      <span>Nota</span>
-                      <input
-                        value={subcategory.note}
-                        onChange={(event) => onSubcategoryChange(subcategory.id, 'note', event.target.value)}
-                        placeholder="Nota facoltativa"
-                      />
-                    </label>
-                    <button className="danger-button" type="button" onClick={() => onRemoveSubcategory(subcategory.id)}>
-                      Rimuovi
-                    </button>
-                  </div>
-                );
-              })
-            ) : (
-              <div className="empty-state">
-                <strong>Nessuna sottocategoria ancora inserita.</strong>
-                <p>Usa il pulsante sopra per aggiungere voci dedicate a questa categoria.</p>
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="form-actions">
-          <button className="pill pill-primary" type="submit">
-            {mode === 'edit' ? 'Salva categoria' : 'Aggiungi categoria'}
-          </button>
-          <button className="pill" type="button" onClick={onReset}>
-            Svuota modulo
-          </button>
-          {mode === 'edit' ? (
-            <button className="danger-button" type="button" onClick={onDelete}>
-              Elimina categoria
-            </button>
-          ) : null}
-        </div>
-
-        {editingCategory ? (
-          <p className="import-hint">Stai modificando {editingCategory.name} con budget {formatEuro(editingCategory.limitType === 'percentage' ? (totalMonthIncome * (editingCategory.limitPercent || 0)) / 100 : editingCategory.limit)}.</p>
-        ) : null}
-      </form>
-    </div>
-  );
+function LazyFallback() {
+  return <div className="lazy-fallback" role="status">Caricamento…</div>;
 }
 
 function App() {
@@ -2930,9 +488,9 @@ function App() {
         setUpdateStatus('completed');
         setUpdateSuccessMessage('Download avviato nel browser.');
       }
-    } catch (err: any) {
+    } catch (err) {
       setUpdateStatus('error');
-      setUpdateErrorMessage(err?.message || 'Errore imprevisto durante l\'installazione.');
+      setUpdateErrorMessage(describeError(err, 'Errore imprevisto durante l\'installazione.'));
     }
   };
 
@@ -3262,8 +820,77 @@ function App() {
   // di scrittura non deve mai passare inosservato.
   const [saveState, setSaveState] = useState<{ status: SaveStatus; at?: number; message?: string }>({ status: 'idle' });
   const [saveBlock, setSaveBlock] = useState<SaveBlock | null>(null);
+  // I dati in memoria sono quelli veri: caricati e, se il file è cifrato,
+  // sbloccati. Gli automatismi (registrazione dei ricorrenti, controlli,
+  // promemoria) aspettano questo, non solo la fine del caricamento: con il
+  // file ancora bloccato girerebbero sui dati vuoti, e quelli "una tantum"
+  // non ripartirebbero più dopo lo sblocco.
   const [saveRetryToken, setSaveRetryToken] = useState(0);
   const migrationBackupDoneRef = useRef(false);
+
+  // Blocco dell'app con password. Il file dati resta in chiaro: nel file c'è
+  // solo il verificatore della password (campo `appLock`), e finché l'app è
+  // bloccata i dati sono in memoria ma non vengono disegnati.
+  const [appLock, setAppLock] = useState<AppLockConfig | null>(null);
+  const appLockRef = useRef<AppLockConfig | null>(null);
+  appLockRef.current = appLock;
+  const [appLocked, setAppLocked] = useState(false);
+  // In questa sessione l'utente ha già avuto accesso ai dati (sbloccando, o
+  // perché all'avvio non c'era il blocco): una rilettura del file non riblocca.
+  const sessionUnlockedRef = useRef(false);
+  const lockEngagedAtStartRef = useRef(false);
+  // Fino alla lettura del file non si sa se c'è il blocco: se l'ultima volta
+  // c'era, intanto si mostra la schermata di blocco e non i dati in cache.
+  const [appLockHint] = useState<boolean>(() => readLockHint() !== null);
+  // Il file principale è stato letto e il suo campo `appLock` adottato.
+  const mainFileAdoptedRef = useRef(false);
+  const [lockBusy, setLockBusy] = useState(false);
+  const [lockError, setLockError] = useState<string | null>(null);
+  // Gli automatismi (ricorrenti, notifiche con gli importi) aspettano anche lo sblocco.
+  const dataReady = isStorageInitialized && saveBlock?.kind !== 'locked' && !appLocked;
+
+  // File cifrati da versioni precedenti dell'app: si aprono con la password
+  // e da lì in poi si salvano in chiaro.
+  const [unlockRequest, setUnlockRequest] = useState<UnlockRequest | null>(null);
+  const unlockRequestRef = useRef<UnlockRequest | null>(null);
+  unlockRequestRef.current = unlockRequest;
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [showUnlockDialog, setShowUnlockDialog] = useState(false);
+
+  // Sblocco biometrico (Touch ID sul Mac, Face ID / Touch ID su iPhone): la
+  // password è conservata dal sistema nel Portachiavi, non dall'app.
+  const [biometricStatus, setBiometricStatus] = useState<BiometricStatus | null>(null);
+  const biometricStatusRef = useRef<BiometricStatus | null>(null);
+  biometricStatusRef.current = biometricStatus;
+  // Tentativo automatico già fatto per la richiesta di password corrente.
+  const biometricAutoTriedRef = useRef(false);
+  // La password salvata non apre più il file (cambiata su un altro
+  // dispositivo): al prossimo sblocco manuale la si aggiorna.
+  const biometricStaleRef = useRef(false);
+  const refreshBiometricStatus = useCallback(async () => {
+    const bridge = window.budgetApp;
+    if (!bridge?.getBiometricStatus) {
+      setBiometricStatus(null);
+      return;
+    }
+    try {
+      setBiometricStatus(await bridge.getBiometricStatus());
+    } catch {
+      setBiometricStatus(null);
+    }
+  }, []);
+  useEffect(() => {
+    refreshBiometricStatus();
+  }, [refreshBiometricStatus]);
+  const biometricLabel = (status: BiometricStatus | null) => {
+    switch (status?.kind) {
+      case 'faceid': return 'Face ID';
+      case 'opticid': return 'Optic ID';
+      case 'touchid': return 'Touch ID';
+      default: return window.budgetApp?.platform === 'ios' ? 'Face ID' : 'Touch ID';
+    }
+  };
+
   const autoPostCheckedRef = useRef(false);
 
   const ensureCategoriesAndSubcategories = useCallback((items: { category: string; subcategory?: string }[]) => {
@@ -3382,11 +1009,11 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (!isStorageInitialized) return;
+    if (!dataReady) return;
     if (transactions.length > 0) {
       ensureCategoriesAndSubcategories(transactions);
     }
-  }, [isStorageInitialized, transactions, ensureCategoriesAndSubcategories]);
+  }, [dataReady, transactions, ensureCategoriesAndSubcategories]);
 
   // ---------------------------------------------------------------------------
   // Registro dei conti
@@ -3396,7 +1023,7 @@ function App() {
   // vengono aggiunti, e ogni riferimento viene riscritto con il nome canonico
   // (cosi' "trade republic " e "Trade Republic" sono lo stesso conto).
   useEffect(() => {
-    if (!isStorageInitialized) return;
+    if (!dataReady) return;
     // Gli abbonamenti non sono inclusi: non hanno piu' una schermata e quelli
     // presenti sono solo dati di esempio, che altrimenti terrebbero "in uso" un conto.
     const references = [
@@ -3429,7 +1056,7 @@ function App() {
     const nextAssets = normalizeAccountField(assets, (asset) => asset.institution, (asset, institution) => ({ ...asset, institution }), canonical);
     if (nextAssets !== assets) setAssets(nextAssets);
   }, [
-    isStorageInitialized,
+    dataReady,
     accounts,
     storedOpeningCash,
     transactions,
@@ -3568,18 +1195,45 @@ function App() {
   );
 
   useEffect(() => {
-    if (isStorageInitialized && assets.length > 0) {
+    if (dataReady && assets.length > 0) {
       fetchAllTickers(false);
     }
-  }, [isStorageInitialized, assets.length, fetchAllTickers]);
+  }, [dataReady, assets.length, fetchAllTickers]);
 
-  const applyFullUserData = useCallback((rawData: any, sourceDesc = 'file') => {
+  /**
+   * Applica dati in chiaro (già decifrati se il file era cifrato).
+   *
+   * `adoptLock`: il file è quello principale (avvio, iCloud Drive, file
+   * collegato) e il suo campo `appLock` diventa il blocco attuale. Un backup o
+   * un import invece non cambia il blocco: ripristinare un backup di quando
+   * la password non c'era non deve toglierla.
+   */
+  const applyPlainUserData = useCallback((rawData: unknown, sourceDesc = 'file', options: { adoptLock?: boolean } = {}) => {
     if (!rawData || typeof rawData !== 'object') return false;
+
+    if (options.adoptLock) {
+      const lock = parseAppLock((rawData as Record<string, unknown>).appLock);
+      mainFileAdoptedRef.current = true;
+      setAppLock(lock);
+      if (lock && !sessionUnlockedRef.current) {
+        lockEngagedAtStartRef.current = true;
+        setAppLocked(true);
+      } else {
+        sessionUnlockedRef.current = true;
+        // Blocco tolto dal file (per esempio a mano, dopo aver perso la
+        // password): la schermata di blocco non ha più nulla da verificare.
+        if (!lock) setAppLocked(false);
+      }
+      rememberLockHint(lock);
+    }
 
     // Ogni file letto (avvio, iCloud Drive, backup, import) passa dalle
     // migrazioni: così i dati in memoria sono sempre allo schema corrente.
     const migration = migrateUserData(rawData);
-    const fileData: any = migration.data;
+    // Poi dalla validazione: ogni campo arriva ai calcoli con il tipo giusto.
+    const { data: valid, repairs } = validateUserData(migration.data);
+    // Impostazioni e metadati, letti campo per campo con controlli espliciti.
+    const fileData: Record<string, any> = valid.rest;
 
     if (migration.newerThanApp) {
       setSaveBlock({
@@ -3597,7 +1251,7 @@ function App() {
       ) {
         // Copia del file com'era prima della migrazione, per poter tornare indietro.
         migrationBackupDoneRef.current = true;
-        window.budgetApp.createBackup(rawData, 'prima-della-migrazione').catch((err) => {
+        window.budgetApp.createBackup(rawData as Record<string, unknown>, 'prima-della-migrazione').catch((err) => {
           console.error('Backup prima della migrazione non riuscito:', err);
         });
       }
@@ -3605,46 +1259,22 @@ function App() {
 
     let restoredCount = 0;
 
-    if (Array.isArray(fileData.transactions)) {
-      setTransactions(fileData.transactions);
-      restoredCount += fileData.transactions.length;
+    if (valid.transactions) {
+      setTransactions(valid.transactions);
+      restoredCount += valid.transactions.length;
     }
-    if (Array.isArray(fileData.transactionOrder)) {
-      setTransactionOrder(fileData.transactionOrder);
-    }
-    if (Array.isArray(fileData.budgetCategories)) {
-      setBudgetCategories(fileData.budgetCategories);
-    }
-    if (Array.isArray(fileData.assets)) {
-      setAssets(fileData.assets);
-    }
-    if (typeof fileData.openingCash === 'number') {
-      setStoredOpeningCash(fileData.openingCash);
-    }
-    if (typeof fileData.openingNetWorth === 'number') {
-      setOpeningNetWorth(fileData.openingNetWorth);
-    }
-    if (typeof fileData.openingDate === 'string') {
-      setOpeningDate(fileData.openingDate);
-    }
-    if (Array.isArray(fileData.assetTransactions)) {
-      setAssetTransactions(fileData.assetTransactions);
-    }
-    if (Array.isArray(fileData.recurringTransactions)) {
-      setRecurringTransactions(fileData.recurringTransactions);
-    }
-    if (Array.isArray(fileData.pianiAccumulo)) {
-      setPianiAccumulo(fileData.pianiAccumulo);
-    }
-    if (Array.isArray(fileData.mortgages)) {
-      setMortgages(fileData.mortgages);
-    }
-    if (Array.isArray(fileData.cashbackRules)) {
-      setCashbackRules(fileData.cashbackRules);
-    }
-    if (Array.isArray(fileData.subscriptions)) {
-      setSubscriptions(fileData.subscriptions);
-    }
+    if (valid.transactionOrder) setTransactionOrder(valid.transactionOrder);
+    if (valid.budgetCategories) setBudgetCategories(valid.budgetCategories);
+    if (valid.assets) setAssets(valid.assets);
+    if (valid.openingCash !== undefined) setStoredOpeningCash(valid.openingCash);
+    if (valid.openingNetWorth !== undefined) setOpeningNetWorth(valid.openingNetWorth);
+    if (valid.openingDate !== undefined) setOpeningDate(valid.openingDate);
+    if (valid.assetTransactions) setAssetTransactions(valid.assetTransactions);
+    if (valid.recurringTransactions) setRecurringTransactions(valid.recurringTransactions);
+    if (valid.pianiAccumulo) setPianiAccumulo(valid.pianiAccumulo);
+    if (valid.mortgages) setMortgages(valid.mortgages);
+    if (valid.cashbackRules) setCashbackRules(valid.cashbackRules);
+    if (valid.subscriptions) setSubscriptions(valid.subscriptions);
     if (Array.isArray(fileData.accounts)) {
       const loadedAccounts = sanitizeAccounts(fileData.accounts);
       setAccounts(loadedAccounts);
@@ -3729,9 +1359,322 @@ function App() {
     const migrationNote = migration.changes.length > 0
       ? ` Dati aggiornati al formato ${CURRENT_SCHEMA_VERSION}: ${migration.changes.join('; ')}.`
       : '';
-    setStatusMessage(`Dati e configurazione completa ripristinati con successo da ${sourceDesc} (${restoredCount} movimenti riconosciuti).${migrationNote}`);
+    if (repairs.length > 0) console.warn('Correzioni ai dati letti da', sourceDesc, repairs);
+    const repairNote = repairs.length > 0 ? ` Valori corretti: ${repairs.join('; ')}.` : '';
+    // Dati applicati mentre il file principale cifrato (versione precedente)
+    // era ancora da aprire, per esempio un backup ripristinato perché la
+    // password è persa: il file cifrato verrà sovrascritto con questi dati.
+    const pendingLock = unlockRequestRef.current;
+    if (pendingLock && !pendingLock.cancellable) {
+      setUnlockRequest(null);
+      setShowUnlockDialog(false);
+    }
+    setStatusMessage(`Dati e configurazione completa ripristinati con successo da ${sourceDesc} (${restoredCount} movimenti riconosciuti).${migrationNote}${repairNote}`);
     return true;
   }, [normalizeGithubRepo]);
+
+  /** Chiede la password per un file cifrato da una versione precedente. */
+  const requestUnlock = useCallback(
+    (envelope: EncryptedEnvelope, source: string, cancellable: boolean, error: string | null = null) => {
+      setUnlockRequest({ envelope, source, cancellable });
+      setUnlockError(error);
+      setShowUnlockDialog(true);
+      if (!cancellable) {
+        // Senza la password i dati non si vedono: se l'autosave partisse
+        // sovrascriverebbe il file cifrato con lo stato in memoria.
+        setSaveBlock({
+          kind: 'locked',
+          message: `${source.charAt(0).toUpperCase()}${source.slice(1)} è cifrato da una versione precedente dell'app. Aprilo con la password: finché resta chiuso il salvataggio automatico è sospeso, per non sovrascriverlo.`,
+        });
+      }
+    },
+    []
+  );
+
+  /**
+   * Punto unico di ingresso per ogni file letto (avvio, iCloud Drive, backup,
+   * import). Un file cifrato da una versione precedente chiede la password.
+   */
+  const applyFullUserData = useCallback(
+    (rawData: unknown, sourceDesc = 'file', options: { cancellable?: boolean } = {}) => {
+      const cancellable = Boolean(options.cancellable);
+      if (!isEncryptedEnvelope(rawData)) return applyPlainUserData(rawData, sourceDesc, { adoptLock: !cancellable });
+      requestUnlock(rawData, sourceDesc, cancellable);
+      return true;
+    },
+    [applyPlainUserData, requestUnlock]
+  );
+
+  /** Il dispositivo ha ancora la password vecchia per la biometria: la si aggiorna con quella giusta. */
+  const refreshStaleBiometricPassword = useCallback(
+    (password: string) => {
+      if (!biometricStaleRef.current || !window.budgetApp?.enableBiometricUnlock) return;
+      biometricStaleRef.current = false;
+      const label = biometricLabel(biometricStatusRef.current);
+      window.budgetApp
+        .enableBiometricUnlock(password)
+        .then((result) => {
+          if (result?.success) setStatusMessage(`${label} aggiornato con la password attuale.`);
+        })
+        .catch(() => {})
+        .finally(() => refreshBiometricStatus());
+    },
+    [refreshBiometricStatus]
+  );
+
+  /** Apre un file cifrato da una versione precedente; il file principale torna in chiaro con la stessa password come blocco. */
+  const handleUnlock = useCallback(
+    async (password: string, options: { fromBiometric?: boolean } = {}) => {
+      const request = unlockRequestRef.current;
+      if (!request) return;
+      setLockBusy(true);
+      setUnlockError(null);
+      try {
+        const { payload } = await decryptWithPassword(request.envelope, password);
+        const lock = request.cancellable ? null : await createAppLock(password);
+        setUnlockRequest(null);
+        setShowUnlockDialog(false);
+        applyPlainUserData(payload, request.source, { adoptLock: !request.cancellable });
+        if (lock) {
+          // Il file principale era cifrato: da ora è in chiaro, protetto dal
+          // blocco dell'app con la stessa password.
+          sessionUnlockedRef.current = true;
+          setAppLock(lock);
+          setAppLocked(false);
+          rememberLockHint(lock);
+          setSaveRetryToken((token) => token + 1);
+          setStatusMessage('File aperto: da ora viene salvato in chiaro, e la stessa password resta come blocco dell\'app.');
+          if (!options.fromBiometric) refreshStaleBiometricPassword(password);
+        }
+      } catch (err) {
+        if (options.fromBiometric && err instanceof WrongPasswordError && !request.cancellable) {
+          biometricStaleRef.current = true;
+          const label = biometricLabel(biometricStatusRef.current);
+          setUnlockError(`La password salvata per ${label} non apre questo file. Inseriscila a mano: ${label} verrà aggiornato.`);
+        } else {
+          setUnlockError(describeError(err));
+        }
+      } finally {
+        setLockBusy(false);
+      }
+    },
+    [applyPlainUserData, refreshStaleBiometricPassword]
+  );
+
+  /** Sblocca l'app con la password del blocco. */
+  const handleAppUnlock = useCallback(
+    async (password: string, options: { fromBiometric?: boolean } = {}) => {
+      const lock = appLockRef.current;
+      if (!lock) {
+        setAppLocked(false);
+        return;
+      }
+      setLockBusy(true);
+      setLockError(null);
+      try {
+        if (await verifyAppLockPassword(lock, password)) {
+          sessionUnlockedRef.current = true;
+          setAppLocked(false);
+          if (!options.fromBiometric) refreshStaleBiometricPassword(password);
+          return;
+        }
+        if (options.fromBiometric) {
+          // Password cambiata su un altro dispositivo: quella nel Portachiavi è vecchia.
+          biometricStaleRef.current = true;
+          const label = biometricLabel(biometricStatusRef.current);
+          setLockError(`La password salvata per ${label} non è più quella giusta (forse è stata cambiata su un altro dispositivo). Inseriscila a mano: ${label} verrà aggiornato.`);
+        } else {
+          setLockError('Password errata.');
+        }
+      } catch (err) {
+        setLockError(`Verifica non riuscita: ${describeError(err)}.`);
+      } finally {
+        setLockBusy(false);
+      }
+    },
+    [refreshStaleBiometricPassword]
+  );
+
+  const handleLockNow = useCallback(() => {
+    if (!appLockRef.current) return;
+    setLockError(null);
+    setAppLocked(true);
+  }, []);
+
+  const handleBiometricUnlock = useCallback(async () => {
+    const bridge = window.budgetApp;
+    if (!bridge?.unlockWithBiometrics) return;
+    const forApp = !unlockRequestRef.current;
+    const setError = forApp ? setLockError : setUnlockError;
+    setError(null);
+    let result: { success: boolean; canceled?: boolean; error?: string; password?: string };
+    try {
+      result = await bridge.unlockWithBiometrics();
+    } catch (err) {
+      result = { success: false, error: describeError(err) };
+    }
+    if (result.success && result.password) {
+      if (forApp) await handleAppUnlock(result.password, { fromBiometric: true });
+      else await handleUnlock(result.password, { fromBiometric: true });
+      return;
+    }
+    if (!result.canceled) {
+      setError(result.error || `${biometricLabel(biometricStatusRef.current)} non riuscito.`);
+      refreshBiometricStatus();
+    }
+  }, [handleAppUnlock, handleUnlock, refreshBiometricStatus]);
+
+  // Alla comparsa della schermata di blocco (o della richiesta di password
+  // per il file principale cifrato) si prova subito la biometria, una volta
+  // sola: se l'utente annulla, digita.
+  const biometricPromptOpen =
+    (appLocked && isStorageInitialized) || Boolean(unlockRequest && !unlockRequest.cancellable && showUnlockDialog);
+  useEffect(() => {
+    if (!biometricPromptOpen) {
+      biometricAutoTriedRef.current = false;
+      return;
+    }
+    if (!biometricStatus?.enrolled || biometricAutoTriedRef.current) return;
+    biometricAutoTriedRef.current = true;
+    handleBiometricUnlock();
+  }, [biometricPromptOpen, biometricStatus, handleBiometricUnlock]);
+
+  const handleUnlockCancel = useCallback(() => {
+    setShowUnlockDialog(false);
+    setUnlockError(null);
+    if (unlockRequestRef.current?.cancellable) {
+      setUnlockRequest(null);
+      setStatusMessage('File cifrato non aperto: i dati attuali restano invariati.');
+    } else {
+      setStatusMessage('File non aperto: il salvataggio resta sospeso. Puoi aprirlo dal banner in alto oppure ripristinare un backup.');
+    }
+  }, []);
+
+  /** Verifica la password attuale del blocco. */
+  const verifyCurrentPassword = useCallback(async (password: string) => {
+    const lock = appLockRef.current;
+    if (!lock) return false;
+    try {
+      return await verifyAppLockPassword(lock, password);
+    } catch {
+      return false;
+    }
+  }, []);
+
+  /** Imposta (o cambia) la password del blocco, poi riscrive subito il file. */
+  const applyNewLockPassword = useCallback(async (password: string, message: string) => {
+    const lock = await createAppLock(password);
+    sessionUnlockedRef.current = true;
+    setAppLock(lock);
+    rememberLockHint(lock);
+    setSaveRetryToken((token) => token + 1);
+    setStatusMessage(message);
+  }, []);
+
+  const handleEnableLock = useCallback(
+    async (password: string): Promise<string | null> => {
+      setLockBusy(true);
+      try {
+        await applyNewLockPassword(password, 'Blocco attivato: da ora l\'app chiede la password all\'apertura.');
+        return null;
+      } catch (err) {
+        return `Blocco non attivato: ${describeError(err)}.`;
+      } finally {
+        setLockBusy(false);
+      }
+    },
+    [applyNewLockPassword]
+  );
+
+  const handleChangeLockPassword = useCallback(
+    async (current: string, next: string): Promise<string | null> => {
+      setLockBusy(true);
+      try {
+        if (!(await verifyCurrentPassword(current))) return 'La password attuale non è corretta.';
+        await applyNewLockPassword(next, 'Password cambiata.');
+        const bridge = window.budgetApp;
+        if (biometricStatusRef.current?.enrolled && bridge?.enableBiometricUnlock) {
+          // La password conservata per la biometria va aggiornata (chiede la conferma biometrica).
+          const label = biometricLabel(biometricStatusRef.current);
+          const result = await bridge.enableBiometricUnlock(next).catch(() => null);
+          if (!result?.success) {
+            await bridge.disableBiometricUnlock?.().catch(() => null);
+            setStatusMessage(`Password cambiata. ${label} è stato disattivato perché non confermato: riattivalo da Impostazioni.`);
+          }
+          await refreshBiometricStatus();
+        }
+        return null;
+      } catch (err) {
+        return `Password non cambiata: ${describeError(err)}.`;
+      } finally {
+        setLockBusy(false);
+      }
+    },
+    [applyNewLockPassword, verifyCurrentPassword, refreshBiometricStatus]
+  );
+
+  const handleDisableLock = useCallback(
+    async (current: string): Promise<string | null> => {
+      setLockBusy(true);
+      try {
+        if (!(await verifyCurrentPassword(current))) return 'La password attuale non è corretta.';
+        setAppLock(null);
+        rememberLockHint(null);
+        setSaveRetryToken((token) => token + 1);
+        setStatusMessage('Password tolta: l\'app si apre senza chiederla.');
+        // Senza blocco la password conservata per la biometria non serve più.
+        if (window.budgetApp?.disableBiometricUnlock) {
+          await window.budgetApp.disableBiometricUnlock().catch(() => null);
+          await refreshBiometricStatus();
+        }
+        return null;
+      } finally {
+        setLockBusy(false);
+      }
+    },
+    [verifyCurrentPassword, refreshBiometricStatus]
+  );
+
+  const handleEnableBiometric = useCallback(
+    async (current: string): Promise<string | null> => {
+      const bridge = window.budgetApp;
+      const label = biometricLabel(biometricStatusRef.current);
+      if (!bridge?.enableBiometricUnlock) return `${label} non è disponibile su questa piattaforma.`;
+      setLockBusy(true);
+      try {
+        if (!(await verifyCurrentPassword(current))) return 'La password attuale non è corretta.';
+        const result = await bridge.enableBiometricUnlock(current);
+        if (!result?.success) {
+          return result?.canceled ? `${label} non confermato.` : `${label} non attivato: ${result?.error || 'errore sconosciuto'}.`;
+        }
+        biometricStaleRef.current = false;
+        setStatusMessage(`Sblocco con ${label} attivato su questo dispositivo.`);
+        return null;
+      } catch (err) {
+        return `${label} non attivato: ${describeError(err)}.`;
+      } finally {
+        await refreshBiometricStatus();
+        setLockBusy(false);
+      }
+    },
+    [verifyCurrentPassword, refreshBiometricStatus]
+  );
+
+  const handleDisableBiometric = useCallback(async (): Promise<string | null> => {
+    const bridge = window.budgetApp;
+    if (!bridge?.disableBiometricUnlock) return null;
+    const label = biometricLabel(biometricStatusRef.current);
+    try {
+      const result = await bridge.disableBiometricUnlock();
+      if (!result?.success) return `${label} non disattivato: ${result?.error || 'errore sconosciuto'}.`;
+      setStatusMessage(`Sblocco con ${label} disattivato: la password non è più conservata su questo dispositivo.`);
+      return null;
+    } catch (err) {
+      return `${label} non disattivato: ${describeError(err)}.`;
+    } finally {
+      await refreshBiometricStatus();
+    }
+  }, [refreshBiometricStatus]);
 
   const buildCurrentFullDataPayload = useCallback(() => {
     const activeName = dataFileInfo?.fileName || 'user-data.json';
@@ -3769,6 +1712,8 @@ function App() {
       // Il token GitHub non fa più parte dell'app: non viene salvato né
       // esportato (gli aggiornamenti si cercano solo su release pubbliche).
       autoCheckUpdates,
+      // Verificatore della password del blocco (mai la password): assente se il blocco è spento.
+      ...(appLock ? { appLock } : {}),
       exportedAt: new Date().toISOString(),
       _fileMeta: {
         fileName: activeName,
@@ -3804,6 +1749,7 @@ function App() {
     customLogo,
     githubRepo,
     autoCheckUpdates,
+    appLock,
   ]);
 
   const refreshDataFileInfo = useCallback(async () => {
@@ -3834,8 +1780,8 @@ function App() {
         } else if (res.error) {
           setStatusMessage(`Errore: ${res.error}`);
         }
-      } catch (err: any) {
-        setStatusMessage(`Errore selezione file: ${err?.message || 'operazione annullata'}`);
+      } catch (err) {
+        setStatusMessage(`Errore selezione file: ${describeError(err, 'operazione annullata')}`);
       }
     } else if (userDataJsonInputRef.current) {
       userDataJsonInputRef.current.click();
@@ -3859,8 +1805,8 @@ function App() {
           } else if (res.error) {
             setStatusMessage(`Errore salvataggio posizione: ${res.error}`);
           }
-        } catch (err: any) {
-          setStatusMessage(`Errore scelta posizione: ${err?.message || 'operazione annullata'}`);
+        } catch (err) {
+          setStatusMessage(`Errore scelta posizione: ${describeError(err, 'operazione annullata')}`);
         }
       } else if (userDataJsonInputRef.current) {
         userDataJsonInputRef.current.click();
@@ -3874,7 +1820,7 @@ function App() {
    * subito le modifiche fatte sull'altra piattaforma, senza aspettare il sync.
    */
   const handleReloadPrimaryFile = useCallback(async () => {
-    const bridge = window.budgetApp as any;
+    const bridge = window.budgetApp;
     if (!bridge || typeof bridge.reloadPrimaryFile !== 'function') {
       setStatusMessage('Ricarica non disponibile su questa piattaforma.');
       return;
@@ -3891,8 +1837,8 @@ function App() {
       }
       await refreshDataFileInfo();
       setStatusMessage('Dati ricaricati dal file iCloud Drive.');
-    } catch (err: any) {
-      setStatusMessage(`Errore nella ricarica: ${err?.message || 'errore'}`);
+    } catch (err) {
+      setStatusMessage(`Errore nella ricarica: ${describeError(err, 'errore')}`);
     }
   }, [applyFullUserData, refreshDataFileInfo]);
 
@@ -3904,7 +1850,7 @@ function App() {
    * modifiche vengono sincronizzate da iCloud Drive.
    */
   const handleLinkPrimaryFile = useCallback(async () => {
-    const bridge = window.budgetApp as any;
+    const bridge = window.budgetApp;
     if (!bridge || typeof bridge.linkPrimaryFile !== 'function') return;
 
     try {
@@ -3922,14 +1868,14 @@ function App() {
       setStatusMessage(
         `Posizione principale collegata: ${res.displayLocation || res.filePath}. Ora i dati si aggiornano anche dall'altra piattaforma.`
       );
-    } catch (err: any) {
-      setStatusMessage(`Errore nel collegamento del file: ${err?.message || 'errore'}`);
+    } catch (err) {
+      setStatusMessage(`Errore nel collegamento del file: ${describeError(err, 'errore')}`);
     }
   }, [applyFullUserData, refreshDataFileInfo]);
 
   /** Scollega la cartella principale: i dati tornano sul file locale. */
   const handleUnlinkPrimaryFile = useCallback(async () => {
-    const bridge = window.budgetApp as any;
+    const bridge = window.budgetApp;
     if (!bridge || typeof bridge.unlinkPrimaryFile !== 'function') return;
 
     try {
@@ -3938,8 +1884,8 @@ function App() {
         await refreshDataFileInfo();
         setStatusMessage('Cartella scollegata: i dati vengono salvati solo sul dispositivo.');
       }
-    } catch (err: any) {
-      setStatusMessage(`Errore nello scollegare la cartella: ${err?.message || 'errore'}`);
+    } catch (err) {
+      setStatusMessage(`Errore nello scollegare la cartella: ${describeError(err, 'errore')}`);
     }
   }, [refreshDataFileInfo]);
 
@@ -3959,8 +1905,8 @@ function App() {
         } else if (res.error) {
           setStatusMessage(`Attenzione: ${res.error}`);
         }
-      } catch (err: any) {
-        setStatusMessage(`Errore configurazione iCloud Drive: ${err?.message || 'errore'}`);
+      } catch (err) {
+        setStatusMessage(`Errore configurazione iCloud Drive: ${describeError(err, 'errore')}`);
       }
     } else if (userDataJsonInputRef.current) {
       userDataJsonInputRef.current.click();
@@ -4028,7 +1974,7 @@ function App() {
           setStatusMessage(`Ripristino annullato: non è stato possibile salvare prima i dati attuali (${safety?.error || 'errore sconosciuto'}).`);
           return;
         }
-        applyFullUserData(read.data, `backup del ${label}`);
+        applyFullUserData(read.data, `backup del ${label}`, { cancellable: true });
         await refreshBackupList();
       } finally {
         setBackupBusy(false);
@@ -4102,22 +2048,25 @@ function App() {
         };
 
         setDataFileInfo(lockedInfo);
+        // Con la cifratura attiva lo snapshot locale si conserva cifrato, anche
+        // se il file importato era in chiaro.
+        const snapshot = parsed;
         try {
           localStorage.setItem(LINKED_FILE_INFO_STORAGE_KEY, JSON.stringify(lockedInfo));
-          localStorage.setItem(FULL_DATA_SNAPSHOT_STORAGE_KEY, JSON.stringify(parsed));
+          localStorage.setItem(FULL_DATA_SNAPSHOT_STORAGE_KEY, JSON.stringify(snapshot));
         } catch {}
         await saveToPersistentIdb(LINKED_FILE_INFO_STORAGE_KEY, lockedInfo);
-        await saveToPersistentIdb(FULL_DATA_SNAPSHOT_STORAGE_KEY, parsed);
+        await saveToPersistentIdb(FULL_DATA_SNAPSHOT_STORAGE_KEY, snapshot);
 
-        applyFullUserData(parsed, `${chosenFileName} (${chosenDisplayLocation})`);
+        applyFullUserData(parsed, `${chosenFileName} (${chosenDisplayLocation})`, { cancellable: true });
         if (window.budgetApp) {
           await refreshDataFileInfo();
         }
         setStatusMessage(
           `File principale "${chosenFileName}" collegato e fissato in posizione: ${chosenDisplayLocation}`
         );
-      } catch (err: any) {
-        setStatusMessage(`Impossibile leggere il file: ${err?.message || 'formato non valido'}`);
+      } catch (err) {
+        setStatusMessage(`Impossibile leggere il file: ${describeError(err, 'formato non valido')}`);
       } finally {
         if (e.target) e.target.value = '';
       }
@@ -4196,7 +2145,7 @@ function App() {
         // Web / Local persistence: restore locked file info and full snapshot from IndexedDB / localStorage
         try {
           const idbInfo = await loadFromPersistentIdb<DataFileInfo>(LINKED_FILE_INFO_STORAGE_KEY);
-          const idbSnapshot = await loadFromPersistentIdb<any>(FULL_DATA_SNAPSHOT_STORAGE_KEY);
+          const idbSnapshot = await loadFromPersistentIdb<unknown>(FULL_DATA_SNAPSHOT_STORAGE_KEY);
 
           if (idbInfo && typeof idbInfo.filePath === 'string') {
             setDataFileInfo(idbInfo);
@@ -4228,6 +2177,18 @@ function App() {
           console.error('Errore ripristino persistente locale:', err);
         }
       }
+      if (!mainFileAdoptedRef.current) {
+        // Il file principale non è stato letto (assente, illeggibile o
+        // cifrato): se l'ultima volta c'era il blocco, vale quello.
+        const cachedLock = readLockHint();
+        if (cachedLock && !lockEngagedAtStartRef.current) {
+          lockEngagedAtStartRef.current = true;
+          setAppLock(cachedLock);
+          setAppLocked(true);
+        }
+      }
+      // Nessun blocco, né nel file né in locale: la sessione è libera.
+      if (!lockEngagedAtStartRef.current) sessionUnlockedRef.current = true;
       setIsStorageInitialized(true);
     };
     initDiskData();
@@ -4237,7 +2198,7 @@ function App() {
   useEffect(() => {
     if (!window.budgetApp || typeof window.budgetApp.onDataUpdatedOnDisk !== 'function') return;
 
-    const unsubscribe = window.budgetApp.onDataUpdatedOnDisk((fileData: any) => {
+    const unsubscribe = window.budgetApp.onDataUpdatedOnDisk((fileData: unknown) => {
       if (!fileData) return;
       console.log('Ricevuto aggiornamento dati dal file su disco:', fileData);
       applyFullUserData(fileData, 'file su disco (modificato esternamente)');
@@ -4269,12 +2230,13 @@ function App() {
             return;
           }
           if (
+            isEncryptedEnvelope(parsed) ||
             Array.isArray(parsed?.transactions) ||
             Array.isArray(parsed?.assets) ||
             Array.isArray(parsed?.budgetCategories) ||
             parsed?.openingNetWorth !== undefined
           ) {
-            applyFullUserData(parsed, file.name);
+            applyFullUserData(parsed, file.name, { cancellable: true });
             refreshDataFileInfo();
           }
         } catch (err: any) {
@@ -4329,10 +2291,11 @@ function App() {
     let cancelled = false;
 
     const timer = setTimeout(async () => {
-      const dataToSave = buildCurrentFullDataPayload();
+      const plainPayload = buildCurrentFullDataPayload();
       const bridge = window.budgetApp;
-      const cacheOk = writeLocalDataCache(dataToSave);
       let error: string | null = null;
+      const dataToSave: Record<string, unknown> = plainPayload;
+      const cacheOk = writeLocalDataCache(plainPayload);
 
       if (bridge && typeof bridge.saveData === 'function') {
         try {
@@ -4408,8 +2371,8 @@ function App() {
     const flushPendingSave = () => {
       if (!pendingSaveRef.current || saveBlockRef.current) return;
       const payload = buildPayloadRef.current();
-      writeLocalDataCache(payload);
       const bridge = window.budgetApp;
+      writeLocalDataCache(payload);
       if (bridge && typeof bridge.saveData === 'function') {
         bridge.saveData(payload).catch(() => {});
       } else {
@@ -4449,6 +2412,11 @@ function App() {
   /** L'utente sceglie di riprendere il salvataggio nonostante il blocco. */
   const handleForceResumeSave = useCallback(() => {
     if (!saveBlock) return;
+    if (saveBlock.kind === 'locked') {
+      // Un file cifrato non ancora sbloccato non si sovrascrive mai.
+      setShowUnlockDialog(true);
+      return;
+    }
     const warning = saveBlock.kind === 'newer-schema'
       ? 'Il file è stato scritto da una versione più recente dell\'app: salvando adesso, i dati che questa versione non conosce andranno persi.'
       : 'Il file dati verrà sovrascritto con i dati che vedi adesso. Il file illeggibile è stato messo da parte come copia, se è stato possibile.';
@@ -4722,9 +2690,9 @@ function App() {
 
   // Le scadenze già inserite a mano vengono segnate come gestite, senza creare transazioni.
   useEffect(() => {
-    if (!isStorageInitialized || alreadyRecordedManual.size === 0) return;
+    if (!dataReady || alreadyRecordedManual.size === 0) return;
     executeAutoPostSync(undefined, alreadyRecordedManual);
-  }, [isStorageInitialized, alreadyRecordedManual, executeAutoPostSync]);
+  }, [dataReady, alreadyRecordedManual, executeAutoPostSync]);
 
   const handleRegisterPending = (items: PendingMovement[]) => {
     const manual = new Map<string, ManualPostEntry>();
@@ -4769,10 +2737,10 @@ function App() {
 
   // Automatic posting on startup
   useEffect(() => {
-    if (!isStorageInitialized || autoPostCheckedRef.current) return;
+    if (!dataReady || autoPostCheckedRef.current) return;
     autoPostCheckedRef.current = true;
     executeAutoPostSync();
-  }, [isStorageInitialized, executeAutoPostSync]);
+  }, [dataReady, executeAutoPostSync]);
 
   // La copia locale (localStorage) dei dati non si scrive più entità per
   // entità: la aggiorna il salvataggio automatico, dallo stesso payload che
@@ -5110,69 +3078,11 @@ function App() {
     return filteredTransactions.slice(0, transactionPageSize);
   }, [filteredTransactions, transactionPageSize]);
 
-  const filteredSummary = useMemo(() => {
-    let totalIncome = 0;
-    let totalExpense = 0;
-    let incomeCount = 0;
-    let expenseCount = 0;
+  // I giroconti restano fuori da entrate, uscite e saldo netto: sono riepilogati a parte.
+  const filteredSummary = useMemo(() => summarizeTransactions(filteredTransactions), [filteredTransactions]);
 
-    filteredTransactions.forEach((tx) => {
-      const val = Math.abs(tx.amount);
-      if (tx.kind === 'income' || tx.amount > 0) {
-        totalIncome += val;
-        incomeCount++;
-      } else {
-        totalExpense += val;
-        expenseCount++;
-      }
-    });
-
-    const netTotal = totalIncome - totalExpense;
-    const totalCount = filteredTransactions.length;
-    const avgTransaction = totalCount > 0 ? (totalIncome + totalExpense) / totalCount : 0;
-
-    return {
-      totalIncome,
-      totalExpense,
-      netTotal,
-      incomeCount,
-      expenseCount,
-      totalCount,
-      avgTransaction,
-    };
-  }, [filteredTransactions]);
-
-  const selectedSummary = useMemo(() => {
-    let totalIncome = 0;
-    let totalExpense = 0;
-    let incomeCount = 0;
-    let expenseCount = 0;
-
-    selectedTransactions.forEach((tx) => {
-      const val = Math.abs(tx.amount);
-      if (tx.kind === 'income' || tx.amount > 0) {
-        totalIncome += val;
-        incomeCount++;
-      } else {
-        totalExpense += val;
-        expenseCount++;
-      }
-    });
-
-    const netTotal = totalIncome - totalExpense;
-    const totalCount = selectedTransactions.length;
-    const avgTransaction = totalCount > 0 ? (totalIncome + totalExpense) / totalCount : 0;
-
-    return {
-      totalIncome,
-      totalExpense,
-      netTotal,
-      incomeCount,
-      expenseCount,
-      totalCount,
-      avgTransaction,
-    };
-  }, [selectedTransactions]);
+  // I giroconti restano fuori da entrate, uscite e saldo netto: sono riepilogati a parte.
+  const selectedSummary = useMemo(() => summarizeTransactions(selectedTransactions), [selectedTransactions]);
 
 
   const getAssetCurrentQuantity = (asset: Asset) => {
@@ -5417,7 +3327,7 @@ function App() {
   const runScheduledHealthCheckRef = useRef(runScheduledHealthCheck);
   runScheduledHealthCheckRef.current = runScheduledHealthCheck;
   useEffect(() => {
-    if (!isStorageInitialized) return;
+    if (!dataReady) return;
     // piccolo ritardo: lascia finire l'inserimento automatico di rate e ricorrenti
     const first = window.setTimeout(() => void runScheduledHealthCheckRef.current(), 5000);
     const daily = window.setInterval(() => {
@@ -5428,7 +3338,7 @@ function App() {
       window.clearTimeout(first);
       window.clearInterval(daily);
     };
-  }, [isStorageInitialized]);
+  }, [dataReady]);
 
   const openHealthIssue = (issue: HealthIssue) => {
     const link = issue.link;
@@ -6478,6 +4388,10 @@ function App() {
   // On macOS the window is only hidden when closed, so this keeps running in background:
   // every check is repeated periodically, not only when the data changes.
   useEffect(() => {
+    // Prima che i dati siano caricati (o con il file cifrato ancora bloccato)
+    // i controlli vedrebbero liste vuote: per esempio il promemoria "registra
+    // le tue spese" partirebbe anche con movimenti recenti.
+    if (!dataReady) return;
     const runAllChecks = () => {
       checkAndTriggerFinancialAlerts({
         categories: categoryRows.map((c) => ({
@@ -6520,7 +4434,7 @@ function App() {
       clearTimeout(timer);
       clearInterval(intervalTimer);
     };
-  }, [categoryRows, recurringTransactions, transactions, reimbursementAlertItems]);
+  }, [dataReady, categoryRows, recurringTransactions, transactions, reimbursementAlertItems]);
 
   const sortedCategoryRows = useMemo(() => {
     const rows = [...categoryRows];
@@ -9925,11 +7839,8 @@ function App() {
   };
 
   const handleExportExcel = async () => {
-    const workbook = buildTransactionsWorkbook(transactions);
-    const buffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
-    const blob = new Blob([buffer], {
-      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    });
+    const { transactionsWorkbookBlob } = await import('./utils/excelExport');
+    const blob = transactionsWorkbookBlob(transactions);
     const saved = await saveGeneratedFile(`registro-budget-transazioni-${getTodayIso()}.xlsx`, blob);
     if (!saved.success) {
       setStatusMessage(saved.error || saved.message || 'Esportazione Excel non riuscita.');
@@ -9939,11 +7850,8 @@ function App() {
   };
 
   const handleDownloadTemplate = async () => {
-    const workbook = buildImportTemplateWorkbook();
-    const buffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
-    const blob = new Blob([buffer], {
-      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    });
+    const { importTemplateWorkbookBlob } = await import('./utils/excelExport');
+    const blob = importTemplateWorkbookBlob();
     const saved = await saveGeneratedFile('template-import-transazioni.xlsx', blob);
     if (!saved.success) {
       setStatusMessage(saved.error || saved.message || 'Download del template non riuscito.');
@@ -10939,6 +8847,7 @@ function App() {
               </div>
               <div className="card-subtext">
                 {filteredSummary.totalCount} {filteredSummary.totalCount === 1 ? 'movimento analizzato' : 'movimenti analizzati'}
+                {filteredSummary.transferCount > 0 && ` · giroconti esclusi`}
               </div>
             </div>
 
@@ -10953,7 +8862,7 @@ function App() {
                 +{formatEuro(filteredSummary.totalIncome)}
               </div>
               <div className="card-subtext">
-                {filteredSummary.totalCount > 0 ? `${formatNumber(((filteredSummary.incomeCount / filteredSummary.totalCount) * 100), 0)}% del totale movimenti` : '0%'}
+                {filteredSummary.incomeCount + filteredSummary.expenseCount > 0 ? `${formatNumber(((filteredSummary.incomeCount / (filteredSummary.incomeCount + filteredSummary.expenseCount)) * 100), 0)}% dei movimenti (giroconti esclusi)` : '0%'}
               </div>
             </div>
 
@@ -10968,7 +8877,7 @@ function App() {
                 -{formatEuro(filteredSummary.totalExpense)}
               </div>
               <div className="card-subtext">
-                {filteredSummary.totalCount > 0 ? `${formatNumber(((filteredSummary.expenseCount / filteredSummary.totalCount) * 100), 0)}% del totale movimenti` : '0%'}
+                {filteredSummary.incomeCount + filteredSummary.expenseCount > 0 ? `${formatNumber(((filteredSummary.expenseCount / (filteredSummary.incomeCount + filteredSummary.expenseCount)) * 100), 0)}% dei movimenti (giroconti esclusi)` : '0%'}
               </div>
             </div>
 
@@ -10986,6 +8895,23 @@ function App() {
                 Volume tot: {formatEuro(filteredSummary.totalIncome + filteredSummary.totalExpense)}
               </div>
             </div>
+
+            {filteredSummary.transferCount > 0 && (
+              <div className="tx-summary-card">
+                <div className="card-label">
+                  <span>Giroconti</span>
+                  <span style={{ fontSize: '0.7rem', color: 'var(--info)', fontWeight: 600 }}>
+                    {filteredSummary.transferCount} {filteredSummary.transferCount === 1 ? 'movimento' : 'movimenti'}
+                  </span>
+                </div>
+                <div className="card-value" style={{ color: 'var(--info)' }}>
+                  {formatEuro(Math.max(filteredSummary.transferIn, filteredSummary.transferOut))}
+                </div>
+                <div className="card-subtext">
+                  In arrivo +{formatEuro(filteredSummary.transferIn)} · in uscita -{formatEuro(filteredSummary.transferOut)}. Non contano come entrate o uscite.
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Scheda Gestione Rimborsi */}
@@ -11162,6 +9088,12 @@ function App() {
                   <span style={{ color: 'var(--muted)' }}>Uscite ({selectedSummary.expenseCount}):</span>
                   <strong style={{ color: 'var(--danger)' }}>-{formatEuro(selectedSummary.totalExpense)}</strong>
                 </div>
+                {selectedSummary.transferCount > 0 && (
+                  <div className="tx-selection-item">
+                    <span style={{ color: 'var(--muted)' }}>Giroconti ({selectedSummary.transferCount}):</span>
+                    <strong style={{ color: 'var(--info)' }}>+{formatEuro(selectedSummary.transferIn)} / -{formatEuro(selectedSummary.transferOut)}</strong>
+                  </div>
+                )}
               </div>
               <div style={{ display: 'flex', gap: '8px' }}>
                 <button
@@ -11956,6 +9888,11 @@ function App() {
                 <strong>Totale Vista ({filteredTransactions.length} movimenti)</strong>
                 <div style={{ fontSize: '0.75rem', color: 'var(--muted)', marginTop: '2px' }}>
                   Entrate: <span style={{ color: 'var(--success)', fontWeight: 600 }}>+{formatEuro(filteredSummary.totalIncome)}</span> ({filteredSummary.incomeCount}) · Uscite: <span style={{ color: 'var(--danger)', fontWeight: 600 }}>-{formatEuro(filteredSummary.totalExpense)}</span> ({filteredSummary.expenseCount})
+                  {filteredSummary.transferCount > 0 && (
+                    <>
+                      {' · '}Giroconti: <span style={{ color: 'var(--info)', fontWeight: 600 }}>+{formatEuro(filteredSummary.transferIn)} / -{formatEuro(filteredSummary.transferOut)}</span> ({filteredSummary.transferCount}, esclusi dal saldo)
+                    </>
+                  )}
                 </div>
               </div>
               <div style={{ textAlign: 'right' }}>
@@ -12982,7 +10919,9 @@ function App() {
               </span>
             </div>
 
-            <SankeyChart transactions={reportTransactions} budgetCategories={budgetCategories} formatEuro={formatEuro} />
+            <Suspense fallback={<LazyFallback />}>
+              <SankeyChart transactions={reportTransactions} budgetCategories={budgetCategories} formatEuro={formatEuro} />
+            </Suspense>
           </article>
 
           {/* 4. TREND DI SPESA 6 MESI & CONFRONTO VARIAZIONI MESE SU MESE */}
@@ -14992,6 +12931,7 @@ function App() {
 
         {/* Tab 5: Cashback & Saveback Manager */}
         {recurringViewMode === 'cashback' && (
+          <Suspense fallback={<LazyFallback />}>
           <CashbackManager
             cashbackRules={cashbackRules}
             transactions={transactions}
@@ -15005,6 +12945,7 @@ function App() {
             onToggleRule={handleToggleCashbackRule}
             onExecuteCashback={handleExecuteCashback}
           />
+          </Suspense>
         )}
       </div>
     );
@@ -15420,7 +13361,7 @@ function App() {
               <span style={{ fontSize: '0.73rem', color: 'var(--muted)', display: 'block', lineHeight: 1.45 }}>
                 • L'app controlla gli aggiornamenti <strong>senza token e senza autenticazione</strong>: per questo la repository indicata deve essere <strong>pubblica</strong> (Settings → Change visibility → Public).<br />
                 • Vengono prese in considerazione solo le release <strong>pubblicate</strong>: le bozze (<code>draft</code>) sono ignorate, perché non sono visibili al pubblico.<br />
-                • Nessuna credenziale viene richiesta o conservata: niente Portachiavi, niente password di login all'avvio.
+                • Per gli aggiornamenti non serve nessuna credenziale: niente token GitHub, niente login.
               </span>
             </div>
           </div>
@@ -15800,7 +13741,7 @@ function App() {
                     }
                   });
                 } else {
-                  loadFromPersistentIdb<any>(FULL_DATA_SNAPSHOT_STORAGE_KEY).then((snap) => {
+                  loadFromPersistentIdb<unknown>(FULL_DATA_SNAPSHOT_STORAGE_KEY).then((snap) => {
                     if (snap) {
                       applyFullUserData(snap, dataFileInfo?.displayLocation || dataFileInfo?.fileName || 'user-data.json');
                     }
@@ -15910,6 +13851,28 @@ function App() {
           </div>
         )}
       </article>
+
+      <AppLockSettingsPanel
+        supported={isAppLockSupported()}
+        enabled={Boolean(appLock)}
+        busy={lockBusy}
+        onEnable={handleEnableLock}
+        onChangePassword={handleChangeLockPassword}
+        onDisable={handleDisableLock}
+        onLockNow={handleLockNow}
+        biometric={
+          biometricStatus
+            ? {
+                label: biometricLabel(biometricStatus),
+                available: biometricStatus.available,
+                enrolled: biometricStatus.enrolled,
+                reason: biometricStatus.reason,
+              }
+            : null
+        }
+        onEnableBiometric={handleEnableBiometric}
+        onDisableBiometric={handleDisableBiometric}
+      />
 
       <article className="panel large-panel">
         <div className="panel-header">
@@ -16167,10 +14130,12 @@ function App() {
         return renderRecurringAndPAC();
       case 'simulazioni':
         return (
-          <SimulationsPage
-            currentNetWorth={currentNetWorth}
-            formatEuro={formatEuro}
-          />
+          <Suspense fallback={<LazyFallback />}>
+            <SimulationsPage
+              currentNetWorth={currentNetWorth}
+              formatEuro={formatEuro}
+            />
+          </Suspense>
         );
       case 'impostazioni':
         return renderSettings();
@@ -16320,6 +14285,22 @@ function App() {
 
     return null;
   };
+
+  // App bloccata, o file non ancora letto quando l'ultima volta c'era il
+  // blocco: si disegna solo la schermata di blocco, niente dati.
+  if (appLocked || (appLockHint && !isStorageInitialized)) {
+    return (
+      <AppLockScreen
+        loading={!isStorageInitialized}
+        error={lockError}
+        busy={lockBusy}
+        biometricLabel={biometricStatus?.enrolled ? biometricLabel(biometricStatus) : null}
+        dataFileLocation={dataFileInfo?.displayLocation || dataFileInfo?.filePath || null}
+        onUnlock={(password) => handleAppUnlock(password)}
+        onBiometric={handleBiometricUnlock}
+      />
+    );
+  }
 
   return (
     <div className="app-shell" style={{ position: 'relative' }}>
@@ -16601,7 +14582,20 @@ function App() {
           onRetryLoad={window.budgetApp ? handleRetryLoadData : undefined}
           onForceResume={handleForceResumeSave}
           onOpenBackups={() => handleSectionChange('impostazioni')}
+          onUnlock={() => setShowUnlockDialog(true)}
         />
+        {showUnlockDialog && unlockRequest && (
+          <LegacyDecryptDialog
+            source={unlockRequest.source}
+            cancellable={unlockRequest.cancellable}
+            error={unlockError}
+            busy={lockBusy}
+            biometricLabel={biometricStatus?.enrolled ? biometricLabel(biometricStatus) : null}
+            onUnlock={(password) => handleUnlock(password)}
+            onBiometric={handleBiometricUnlock}
+            onCancel={handleUnlockCancel}
+          />
+        )}
 
         <input
           ref={importInputRef}
@@ -16618,19 +14612,28 @@ function App() {
           onChange={handleImportUserDataJsonFile}
         />
 
-        <ImportDataModal
-          isOpen={showImportModal}
-          onClose={() => setShowImportModal(false)}
-          onConfirmImport={handleConfirmImportData}
-          existingAccounts={uniqueAccounts}
-        />
-        <ReceiptScanModal
-          isOpen={showReceiptModal}
-          onClose={() => setShowReceiptModal(false)}
-          onConfirm={handleConfirmReceipt}
-          accountOptions={accountOptions}
-          categoryOptions={categoryOptions}
-        />
+        {/* Montati solo quando sono aperti, così il loro codice si scarica al primo uso. */}
+        {showImportModal && (
+          <Suspense fallback={null}>
+            <ImportDataModal
+              isOpen={showImportModal}
+              onClose={() => setShowImportModal(false)}
+              onConfirmImport={handleConfirmImportData}
+              existingAccounts={uniqueAccounts}
+            />
+          </Suspense>
+        )}
+        {showReceiptModal && (
+          <Suspense fallback={null}>
+            <ReceiptScanModal
+              isOpen={showReceiptModal}
+              onClose={() => setShowReceiptModal(false)}
+              onConfirm={handleConfirmReceipt}
+              accountOptions={accountOptions}
+              categoryOptions={categoryOptions}
+            />
+          </Suspense>
+        )}
         {renderConfirmModal()}
         <UpdateModal
           isOpen={showUpdateModal}

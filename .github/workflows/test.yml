@@ -1,12 +1,22 @@
 name: Test
 
-# I test girano quando viene pubblicata una nuova versione (push di un tag v.X.Y.Z)
-# e, a mano, da GitHub → Actions → Test → "Run workflow".
+# I test girano a ogni push su main, su ogni pull request, quando viene
+# pubblicata una nuova versione (tag vX.Y.Z) e, a mano, da
+# GitHub → Actions → Test → "Run workflow". Così un errore emerge prima
+# del rilascio, non dopo.
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+  pull_request:
   workflow_dispatch:
+
+# Un push nuovo sullo stesso branch annulla il controllo precedente ancora in corso.
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
@@ -26,3 +36,6 @@ jobs:
         run: npm run check
       - name: Test dei calcoli
         run: npm test
+      # La build web verifica che i moduli caricati su richiesta si risolvano.
+      - name: Build web
+        run: npx vite build

@@ -77,6 +77,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>La fotocamera serve a scansionare gli scontrini e inserire automaticamente le spese nel registro budget.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Face ID serve a sbloccare l'app senza digitare la password.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Le foto servono a riconoscere gli scontrini già scansionati e a trasformarli in transazioni.</string>
 </dict>
